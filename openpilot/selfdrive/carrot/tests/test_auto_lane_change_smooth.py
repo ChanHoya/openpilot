@@ -48,17 +48,23 @@ def test_auto_lane_change_smooth_ease_in():
   # At t=0 (step 0, 10ms), ramp is essentially 0.0, target curvature is approximately base curvature
   assert ramp == pytest.approx(0.0, abs=1e-3)
   assert curv == pytest.approx(base_curv, abs=1e-3)
-  assert jerk == 1.5
+  assert jerk == pytest.approx(0.75, abs=0.05)
 
-  # Run for 50 steps (0.5s at DT_CTRL=0.01)
-  for _ in range(50):
+  # Early trigger (t=0.10s, p=0.10): quintic smootherstep stays much gentler than cubic (< 0.015)
+  for _ in range(9):
+    curv_early, ramp_early, jerk_early = controls.smooth_lane_change(cs, m1, raw_curv, base_curv)
+  assert ramp_early < 0.015
+  assert 0.75 <= jerk_early < 0.90
+
+  # Run remaining steps to reach 0.5s (50 steps total)
+  for _ in range(41):
     curv, ramp, jerk = controls.smooth_lane_change(cs, m1, raw_curv, base_curv)
 
-  # At t=0.5s (p=0.5), cubic Hermite: 3*(0.5^2) - 2*(0.5^3) = 0.75 - 0.25 = 0.5
-  assert ramp == pytest.approx(0.5, abs=0.02)
-  expected_curv_half = base_curv + 0.5 * (raw_curv - base_curv)
+  # At t=0.5s (p=0.5), quintic smootherstep also passes symmetrically through 0.5
+  assert ramp == pytest.approx(0.5, abs=0.03)
+  expected_curv_half = base_curv + ramp * (raw_curv - base_curv)
   assert curv == pytest.approx(expected_curv_half, abs=1e-4)
-  assert jerk == 1.5
+  assert 1.25 <= jerk <= 1.65
 
   # Run remaining 50 steps to reach 1.0s (100 steps total)
   for _ in range(50):
@@ -68,6 +74,31 @@ def test_auto_lane_change_smooth_ease_in():
   assert ramp == pytest.approx(1.0, abs=1e-4)
   assert curv == pytest.approx(raw_curv, abs=1e-4)
   assert jerk == 5.0
+
+
+def test_latcontrol_torque_initializes_lane_change_ramp(monkeypatch):
+  from openpilot.cereal import car
+  from openpilot.selfdrive.controls.lib import latcontrol_torque
+
+  class _FakeParams:
+    def get_int(self, _k):
+      return 0
+    def get_float(self, _k):
+      return 0.0
+
+  monkeypatch.setattr(latcontrol_torque, "Params", lambda: _FakeParams())
+  cp = car.CarParams.new_message()
+  cp.lateralTuning.init("torque")
+  cp.steerLimitTimer = 4.0
+  cp = cp.as_reader()
+  ci = SimpleNamespace(
+    torque_from_lateral_accel=lambda: (lambda lat, *_a, **_k: lat),
+    use_nnff=False,
+    use_nnff_lite=False,
+  )
+  lac = latcontrol_torque.LatControlTorque(cp, ci)
+  assert hasattr(lac, "lane_change_ramp")
+  assert lac.lane_change_ramp == 1.0
 
 
 def test_manual_nudge_retains_immediate_authority():
@@ -212,7 +243,7 @@ def test_real_capnp_dynamic_enum_handling():
   curv, ramp, jerk = controls.smooth_lane_change(cs, reader, -0.002, 0.0)
   assert controls.is_auto_lane_change is True
   assert ramp == pytest.approx(0.0, abs=1e-3)
-  assert jerk == 1.5
+  assert jerk == pytest.approx(0.75, abs=0.05)
 
   # 2) Transition to laneChangeFinishing with real capnp enum
   msg_fin = log.ModelDataV2.new_message()
@@ -232,5 +263,45 @@ def test_real_capnp_dynamic_enum_handling():
   controls.reset_lane_change()
   curv_s, ramp_s, jerk_s = controls.smooth_lane_change(cs, str_mock, -0.002, 0.0)
   assert controls.is_auto_lane_change is True
+
+
+def test_lane_change_finish_entering_curve_releases_full_curvature():
+  controls = CarrotControls(None)
+  controls.params = SimpleNamespace(get_int=lambda key: 10 if key == "AutoLaneChangeSmooth" else 0)
+  controls.update_params()
+
+  cs = MockCS(steering_pressed=False, steering_torque=0.0)
+  cs.vEgo = 11.4  # ~41 km/h (0000011f seg 7)
+  base_curv = 0.0038
+
+  # Enter laneChangeFinishing -> off
+  m_fin = MockModelV2(lc_state=3, lc_dir=2, desired_curvature=0.0042)
+  controls.smooth_lane_change(cs, m_fin, 0.0042, base_curv)
+  assert controls.finish_smoothing_active is True
+
+  m_off_mild = MockModelV2(lc_state=0, lc_dir=0, desired_curvature=0.0050)
+  _, _, jerk_mild = controls.smooth_lane_change(cs, m_off_mild, 0.0050, base_curv)
+  assert controls.finish_smoothing_active is True
+  assert jerk_mild < 5.0
+
+  # Sharp curve builds (raw=0.0098): finish smoothing immediately yields full curvature & jerk authority
+  m_curve = MockModelV2(lc_state=0, lc_dir=0, desired_curvature=0.0098)
+  curv, ramp, jerk = controls.smooth_lane_change(cs, m_curve, 0.0098, 0.0043)
+  assert controls.finish_smoothing_active is False
+  assert ramp == 1.0
+  assert jerk == 5.0
+  assert curv == pytest.approx(0.0098)
+
+  # Opposite-sign curve transition after lane change also releases immediately
+  controls.reset_lane_change()
+  controls.smooth_lane_change(cs, MockModelV2(lc_state=3, lc_dir=1, desired_curvature=-0.0030), -0.0030, -0.0035)
+  curv_opp, ramp_opp, jerk_opp = controls.smooth_lane_change(
+    cs, MockModelV2(lc_state=0, lc_dir=0, desired_curvature=0.0040), 0.0040, -0.0035
+  )
+  assert controls.finish_smoothing_active is False
+  assert ramp_opp == 1.0
+  assert jerk_opp == 5.0
+  assert curv_opp == pytest.approx(0.0040)
+
 
 

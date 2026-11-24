@@ -82,6 +82,7 @@ class LatControlTorque(LatControl):
     self.latAccelFactor_default = self.torque_params.latAccelFactor
     self.latAccelOffset_default = self.torque_params.latAccelOffset
     self.friction_default = self.torque_params.friction
+    self.lane_change_ramp = 1.0
 
     # Twilsonco's Lateral Neural Network Feedforward
     self.use_nnff = CI.use_nnff
@@ -202,6 +203,7 @@ class LatControlTorque(LatControl):
       lateral_jerk_measurement = 0
       lookahead_lateral_jerk = 0
 
+      lane_change_ramp = float(getattr(self, "lane_change_ramp", 1.0))
       model_good = model_data is not None and len(model_data.orientation.x) >= CONTROL_N
       if model_good and (self.use_nnff or self.use_nnff_lite):
         # prepare "look-ahead" desired lateral jerk
@@ -211,7 +213,6 @@ class LatControlTorque(LatControl):
         desired_lateral_jerk = (np.interp(self.desired_lat_jerk_time, ModelConstants.T_IDXS, model_data.acceleration.y) - desired_lateral_accel) / self.desired_lat_jerk_time
         lookahead_lateral_jerk = get_lookahead_value(predicted_lateral_jerk[LAT_PLAN_MIN_IDX:friction_upper_idx], desired_lateral_jerk)
 
-        lane_change_ramp = getattr(self, "lane_change_ramp", 1.0)
         if lane_change_ramp < 1.0:
           lookahead_lateral_jerk *= lane_change_ramp
 

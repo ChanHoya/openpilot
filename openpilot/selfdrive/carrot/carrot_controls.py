@@ -130,26 +130,42 @@ class CarrotControls:
       else:
         self.lane_change_timer += DT_CTRL
         p = min(1.0, max(0.0, self.lane_change_timer / ramp_duration))
-        # Smoothstep (cubic Hermite) S-curve: 3p^2 - 2p^3
-        self.lane_change_ramp = 3.0 * (p ** 2) - 2.0 * (p ** 3)
+        # Quintic S-curve (smootherstep: 6p^5 - 15p^4 + 10p^3) gives zero initial jerk at p=0
+        # while still crossing 0.50 at midpoint p=0.5.
+        self.lane_change_ramp = (p ** 3) * (10.0 + p * (-15.0 + 6.0 * p))
         target_curvature = self.lane_change_base_curvature + self.lane_change_ramp * (
           raw_desired_curvature - self.lane_change_base_curvature
         )
-        # Bounded lateral jerk during ease-in phase
-        max_lateral_jerk = 1.5 if self.lane_change_ramp < 0.95 else 5.0
+        # Progressive lateral jerk limit during ease-in phase to prevent abrupt initial turn-in
+        if self.lane_change_ramp < 0.95:
+          max_lateral_jerk = float(0.75 + 0.85 * min(1.0, self.lane_change_ramp / 0.65))
+        else:
+          max_lateral_jerk = 5.0
 
     elif (lc_state == 3 or self.finish_smoothing_active) and not CS.steeringPressed:
-      self.lane_change_finish_timer += DT_CTRL
-      finish_duration = min(ramp_duration, 1.0)
-      if self.lane_change_finish_timer < finish_duration:
-        p = min(1.0, max(0.0, self.lane_change_finish_timer / finish_duration))
-        ramp = 3.0 * (p ** 2) - 2.0 * (p ** 3)
-        target_curvature = (1.0 - ramp) * self.lane_change_finish_base_curvature + ramp * raw_desired_curvature
-        max_lateral_jerk = 1.8 if ramp < 0.95 else 5.0
-        self.lane_change_ramp = 1.0
-      else:
+      v_ego = float(getattr(CS, "vEgo", 0.0))
+      base_mag = abs(self.lane_change_finish_base_curvature)
+      raw_mag = abs(raw_desired_curvature)
+      entering_curve = (
+        (raw_mag > max(base_mag + 0.0025, 0.0055))
+        or (raw_mag * (v_ego ** 2) > 0.65 and raw_mag > base_mag + 0.0015)
+        or ((raw_desired_curvature * self.lane_change_finish_base_curvature) < 0.0 and raw_mag > 0.0030)
+      )
+      if entering_curve:
         self.finish_smoothing_active = False
         self.lane_change_ramp = 1.0
+      else:
+        self.lane_change_finish_timer += DT_CTRL
+        finish_duration = min(ramp_duration, 1.0 if lc_state == 3 else 0.5)
+        if self.lane_change_finish_timer < finish_duration:
+          p = min(1.0, max(0.0, self.lane_change_finish_timer / finish_duration))
+          ramp = 3.0 * (p ** 2) - 2.0 * (p ** 3)
+          target_curvature = (1.0 - ramp) * self.lane_change_finish_base_curvature + ramp * raw_desired_curvature
+          max_lateral_jerk = 1.8 if ramp < 0.95 else 5.0
+          self.lane_change_ramp = 1.0
+        else:
+          self.finish_smoothing_active = False
+          self.lane_change_ramp = 1.0
     else:
       self.finish_smoothing_active = False
       self.lane_change_ramp = 1.0

@@ -247,3 +247,61 @@ def test_short_press_blips_do_not_stretch_recovery(monkeypatch):
   assert controller.repeated_override_count == 0
   _press_then_recover(controller, cs, cc, 40)  # 0.4 s real press inside the 5 s window
   assert controller.repeated_override_count == 1
+
+
+def test_proportional_yield_preserves_light_hands_and_yields_on_manual_turn(monkeypatch):
+  controller, cs, cc, _ = setup_controller(monkeypatch)
+  controller.lkas_max_torque = 250
+  cs.out.steeringPressed = False
+  cs.out.steeringTorque = 80  # 0.32 ratio <= 0.35: keep full authority for lane-keeping
+  for _ in range(30):
+    output, _ = step(controller, cs, cc)
+  assert output.torqueOutputCan == pytest.approx(250.0)
+
+  # Rising driver force before steeringPressed flips: proportional pre-yield lowers authority
+  cs.out.steeringTorque = 200  # 0.80 ratio
+  for _ in range(30):
+    output, _ = step(controller, cs, cc)
+  assert 35.0 <= output.torqueOutputCan < 120.0
+
+  # Blinker lowers yield threshold earlier (0.25) so lane-change initiation yields effortlessly
+  controller.lkas_max_torque = 250
+  cs.out.leftBlinker = True
+  cs.out.steeringTorque = 130  # 0.52 ratio
+  for _ in range(30):
+    output, _ = step(controller, cs, cc)
+  assert output.torqueOutputCan < 175.0
+
+
+def test_active_turn_override_yields_deeply_and_holds_against_snapback(monkeypatch):
+  controller, cs, cc, _ = setup_controller(monkeypatch)
+  controller.lkas_max_torque = 250
+  cs.out.rightBlinker = True
+  cc.actuators.steeringAngleDeg = 0.0
+  cs.out.steeringAngleDeg = -30.0
+  cs.out.steeringPressed = True
+  cs.out.steeringTorque = -300
+  for _ in range(25):
+    output, _ = step(controller, cs, cc)
+  assert output.torqueOutputCan <= 5.0
+
+  # Strong turn effort (>= 1.6x threshold) yields down to 0
+  cs.out.steeringTorque = -450
+  for _ in range(10):
+    output, _ = step(controller, cs, cc)
+  assert output.torqueOutputCan == pytest.approx(0.0)
+
+  # Releasing pressed while driver still holds 0.50 threshold torque (~125) must not snap back
+  cs.out.steeringPressed = False
+  cs.out.steeringTorque = -125
+  for _ in range(50):
+    output, _ = step(controller, cs, cc)
+  assert output.torqueOutputCan <= 25.0
+
+  # Once driver completely releases wheel, authority recovers cleanly toward full cap
+  cs.out.rightBlinker = False
+  cs.out.steeringTorque = 0
+  for _ in range(250):
+    output, _ = step(controller, cs, cc)
+  assert output.torqueOutputCan == pytest.approx(250.0)
+

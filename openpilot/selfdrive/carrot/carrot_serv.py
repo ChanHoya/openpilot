@@ -1401,6 +1401,8 @@ class CarrotServ:
     self.bearing = self._update_gps(v_ego, sm, gps_service)
 
     self.xSpdDist = max(self.xSpdDist - delta_dist, -1000)
+    if getattr(self, "nSdiDist", 0) > 0:
+      self.nSdiDist = max(self.nSdiDist - delta_dist, 0)
     if getattr(self, "nSdiPlusDist", 0) > 0:
       self.nSdiPlusDist = max(self.nSdiPlusDist - delta_dist, 0)
     self.xDistToTurn = self.xDistToTurn - delta_dist
@@ -1617,6 +1619,18 @@ class CarrotServ:
       spd_type = 22
       spd_limit = int(self.autoNaviSpeedBumpSpeed)
       spd_dist = sdi_bump_dist
+    elif source == "hda_bump" and CS is not None and CS.speedBumpDistance > 0:
+      spd_type = 22
+      spd_limit = int(self.autoNaviSpeedBumpSpeed)
+      spd_dist = CS.speedBumpDistance
+    elif spd_type < 0 and sdi_bump_dist > 0:
+      spd_type = 22
+      spd_limit = int(self.autoNaviSpeedBumpSpeed)
+      spd_dist = sdi_bump_dist
+    elif spd_type < 0 and vehicle_bump_active and CS is not None and CS.speedBumpDistance > 0:
+      spd_type = 22
+      spd_limit = int(self.autoNaviSpeedBumpSpeed)
+      spd_dist = CS.speedBumpDistance
 
     msg.carrotMan.xSpdType = int(spd_type)
     msg.carrotMan.xSpdLimit = int(spd_limit)
@@ -1652,7 +1666,7 @@ class CarrotServ:
 
     msg.carrotMan.nGoPosDist = self.nGoPosDist
     msg.carrotMan.nGoPosTime = self.nGoPosTime
-    sdi_type_for_descr = 22 if source == "bump" else (-1 if self.nSdiType == 0 and self.nSdiDist == 0 else self.nSdiType)
+    sdi_type_for_descr = 22 if source in ("bump", "hda_bump") else (-1 if self.nSdiType == 0 and self.nSdiDist == 0 else self.nSdiType)
     msg.carrotMan.szSdiDescr = self._get_sdi_descr(sdi_type_for_descr)
     if rear_camera_holding and source == "cam":
       label = {"ko": "후면단속 속도 유지", "en": "Rear camera speed hold", "zh": "后向测速限速保持"}.get(self.lang, "Rear camera speed hold")
@@ -1724,7 +1738,7 @@ class CarrotServ:
 
   def set_time(self, epoch_time, timezone):
     import datetime
-    new_time = datetime.datetime.utcfromtimestamp(epoch_time)
+    new_time = datetime.datetime.fromtimestamp(epoch_time, datetime.timezone.utc)
     localtime_path = "/data/etc/localtime"
 
     no_timezone = False
@@ -1734,8 +1748,8 @@ class CarrotServ:
     except (FileNotFoundError, OSError):
       no_timezone = True
 
-    diff = datetime.datetime.utcnow() - new_time
-    if abs(diff) < datetime.timedelta(seconds=10) and not no_timezone:
+    diff = datetime.datetime.now(datetime.timezone.utc) - new_time
+    if abs(diff) < datetime.timedelta(seconds=3) and not no_timezone:
       #print(f"Time diff too small: {diff}")
       return
 
@@ -1759,8 +1773,12 @@ class CarrotServ:
 
 
     try:
-      subprocess.run(f"TZ=UTC date -s '{new_time}'", shell=True, check=True)
-      #subprocess.run()
+      # '@<epoch>' + sudo로 UTC 절대시각을 바로 적용 (일반 date -s는 권한 부족으로 실패)
+      subprocess.run(["sudo", "date", "-s", f"@{int(epoch_time)}"], check=True)
+      try:
+        subprocess.run(["sudo", "hwclock", "-w"], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+      except OSError:
+        pass
     except subprocess.CalledProcessError:
       print("timed.failed_setting_time")
 
@@ -1776,17 +1794,16 @@ class CarrotServ:
     if "carrotIndex" in json:
       self.carrotIndex = int(json.get("carrotIndex") or self.carrotIndex + 1)
 
-    #print(json)
-    if self.carrotIndex % 60 == 0 and "epochTime" in json:
+    if "epochTime" in json:
       epoch = json.get("epochTime")
-      if epoch is not None:
-        # op는 ntp를 사용하기때문에... 필요없는 루틴으로 보임.
-        timezone_remote = json.get("timezone", "Asia/Seoul")
-
-        if not PC:
-          self.set_time(int(epoch), timezone_remote)
-
-      #self._update_system_time(int(json.get("epochTime")), timezone_remote)
+      if epoch is not None and not PC:
+        epoch_int = int(epoch)
+        now_mono = time.monotonic()
+        last_sync = float(getattr(self, "_last_epoch_sync_mono", 0.0))
+        if abs(time.time() - epoch_int) >= 5.0 and (now_mono - last_sync) >= 2.0:
+          self._last_epoch_sync_mono = now_mono
+          timezone_remote = json.get("timezone", "Asia/Seoul")
+          self.set_time(epoch_int, timezone_remote)
 
     if "carrotCmd" in json:
       #print(json.get("carrotCmd"), json.get("carrotArg"))

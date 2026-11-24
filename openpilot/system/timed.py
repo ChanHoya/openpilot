@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import datetime
 import subprocess
+import threading
 import time
 from typing import NoReturn
 
@@ -14,22 +15,79 @@ from openpilot.system.timezone_helper import (
   timezone_from_internet, timezone_from_gps,
 )
 
+CLOCK_SYNC_DIFF_SEC = 3.0
 
-def set_time(new_epoch):
+
+def set_time(new_epoch: float) -> bool:
   # new_epoch: GPS에서 받은 UNIX epoch(UTC 초). 화면 시계(localtime)는 시스템시계 + 타임존을
   # 읽으므로, 시스템시계를 GPS UTC로만 정확히 맞추면 로컬 시각으로 표시된다.
   diff = abs(time.time() - new_epoch)
-  if diff < 10:
+  if diff < CLOCK_SYNC_DIFF_SEC:
     cloudlog.debug(f"Time diff too small: {diff:.1f}s")
-    return
+    return False
 
   cloudlog.info(f"Setting system time from GPS (diff {diff:.1f}s)")
   try:
     # '@<epoch>'는 절대 UTC 순간을 지정 -> 타임존 이중변환 버그 없음.
     # sudo 필수: 일반 권한의 `date -s`는 조용히 실패한다.
-    subprocess.run(["sudo", "date", "-s", f"@{int(new_epoch)}"], check=True)
+    subprocess.run(["sudo", "date", "-s", f"@{int(round(new_epoch))}"], check=True)
+    # RTC에도 기록해 다음 부팅(지하주차장 등 GPS 무수신 구간) 초기 시각 오차를 줄인다.
+    try:
+      subprocess.run(["sudo", "hwclock", "-w"], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+      pass
+    return True
   except subprocess.CalledProcessError:
     cloudlog.exception("timed.failed_setting_time")
+    return False
+
+
+def publish_clocks(pm: messaging.PubMaster) -> None:
+  msg = messaging.new_message('clocks')
+  msg.valid = system_time_valid()
+  msg.clocks.wallTimeNanos = time.time_ns()
+  pm.send('clocks', msg)
+
+
+def pick_valid_gps(sm: messaging.SubMaster, services: tuple[str, ...], now_mono: float | None = None):
+  mono = time.monotonic() if now_mono is None else now_mono
+  for svc in services:
+    if not sm.updated.get(svc, False):
+      continue
+    if (mono - sm.logMonoTime[svc] / 1e9) > 2.0:
+      continue
+    gps = sm[svc]
+    if not getattr(gps, "hasFix", False):
+      continue
+    gps_epoch = float(gps.unixTimestampMillis) / 1000.0
+    try:
+      gps_time = datetime.datetime.fromtimestamp(gps_epoch)
+    except (OSError, OverflowError, ValueError):
+      continue
+    if gps_time < min_date() or gps_time > MAX_DATE:
+      continue
+    return gps, gps_epoch
+  return None, 0.0
+
+
+def _start_wifi_tz_lookup(params: Params, lock: threading.Lock, state: dict[str, bool]) -> None:
+  with lock:
+    if state["running"]:
+      return
+    state["running"] = True
+
+  def _worker() -> None:
+    try:
+      tz = timezone_from_internet()
+      if tz is not None:
+        apply_timezone(tz, "wifi", params)
+    except Exception:
+      pass
+    finally:
+      with lock:
+        state["running"] = False
+
+  threading.Thread(target=_worker, daemon=True).start()
 
 
 def main() -> NoReturn:
@@ -42,49 +100,45 @@ def main() -> NoReturn:
   """
 
   params = Params()
-  gps_location_service = get_gps_location_service(params)
+  preferred_gps = get_gps_location_service(params)
+  alt_gps = 'gpsLocation' if preferred_gps == 'gpsLocationExternal' else 'gpsLocationExternal'
+  gps_services = (preferred_gps, alt_gps)
 
   pm = messaging.PubMaster(['clocks'])
-  sm = messaging.SubMaster([gps_location_service])
+  sm = messaging.SubMaster(list(gps_services))
 
   last_tz_attempt = 0.0
+  last_time_sync = 0.0
+  tz_lock = threading.Lock()
+  tz_state = {"running": False}
+
   while True:
-    sm.update(1000)
+    sm.update(500)
+    publish_clocks(pm)
 
-    msg = messaging.new_message('clocks')
-    msg.valid = system_time_valid()
-    msg.clocks.wallTimeNanos = time.time_ns()
-    pm.send('clocks', msg)
+    now_mono = time.monotonic()
+    gps, gps_epoch = pick_valid_gps(sm, gps_services, now_mono=now_mono)
+    gps_ok = gps is not None
 
-    gps = sm[gps_location_service]
-    gps_ok = (sm.updated[gps_location_service]
-              and (time.monotonic() - sm.logMonoTime[gps_location_service] / 1e9) <= 2.0
-              and gps.hasFix)
-
-    # 로컬 타임존 해석(앱 미사용자용). 아직 신뢰 출처(app/wifi)로 설정되지 않았을 때만 시도.
-    # 타임존이 전혀 없으면 빠르게(30s) 재시도, GPS 폴백이 이미 있으면 느리게(5min) -
-    # 오프라인에서 인터넷 호출(최대 timeout)이 반복적으로 루프를 막지 않게 한다.
+    # 로컬 타임존 해석(앱 미사용자용). 인터넷 조회는 백그라운드 스레드로 실행해
+    # 지하/오프라인 환경에서도 GPS 시계 동기화 루프가 지연되지 않게 한다.
     cur_prio = SOURCE_PRIORITY.get(current_source(params), 0)
     if cur_prio < SOURCE_PRIORITY["wifi"]:
       retry_interval = 30.0 if cur_prio == 0 else 300.0
-      if time.monotonic() - last_tz_attempt > retry_interval:
-        last_tz_attempt = time.monotonic()
-        tz = timezone_from_internet()        # [2순위] WiFi/인터넷
-        if tz is not None:
-          apply_timezone(tz, "wifi", params)
-        elif gps_ok:                         # [3순위] GPS 경도 근사 (최후수단)
-          apply_timezone(timezone_from_gps(gps.longitude), "gps", params)
+      if now_mono - last_tz_attempt > retry_interval:
+        last_tz_attempt = now_mono
+        _start_wifi_tz_lookup(params, tz_lock, tz_state)
+      if gps_ok and cur_prio < SOURCE_PRIORITY["gps"]:
+        apply_timezone(timezone_from_gps(gps.longitude), "gps", params)
 
-    # 시스템 시계(절대 UTC)는 GPS fix가 있어야 설정 가능
+    # GPS fix가 잡히면 지체 없이 시스템 시계를 맞추고 곧바로 새 clocks를 발행한다.
     if not gps_ok:
       continue
-    gps_epoch = gps.unixTimestampMillis / 1000.
-    gps_time = datetime.datetime.fromtimestamp(gps_epoch)
-    if gps_time < min_date() or gps_time > MAX_DATE:
-      continue
+    if now_mono - last_time_sync >= 1.0:
+      last_time_sync = now_mono
+      if set_time(gps_epoch):
+        publish_clocks(pm)
 
-    set_time(gps_epoch)
-    time.sleep(10)
 
 if __name__ == "__main__":
   main()

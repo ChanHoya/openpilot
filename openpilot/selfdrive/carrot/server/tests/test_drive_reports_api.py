@@ -48,6 +48,16 @@ def test_drive_reports_endpoints_without_kakao(tmp_path):
       assert "카카오" not in body
       for icon in ("drive_report_auto.png", "drive_report_steer.png", "drive_report_gas.png", "drive_report_brake.png"):
         assert f"/shared-assets/icons/{icon}" in body
+      for token in (
+        "pill--grade-a",
+        "pill--grade-b",
+        "pill--grade-c",
+        'id="reportModal"',
+        "1. 자동주행 vs 수동 제어 비율",
+        "2. 주행 속도 및 승차감 품질",
+        "3. 급정거 분석 · 로컬 저장",
+      ):
+        assert token in body
 
       resp = await client.get("/api/drive-reports")
       assert resp.status == 200

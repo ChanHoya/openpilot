@@ -17,6 +17,9 @@
       --steer: #f59e0b;
       --pedal: #3b82f6;
       --danger: #ef4444;
+      --grade-a: #22c55e;
+      --grade-b: #facc15;
+      --grade-c: #ef4444;
     }
 
     * { box-sizing: border-box; }
@@ -27,6 +30,7 @@
       color: var(--text);
       font: 500 16px/1.5 -apple-system, BlinkMacSystemFont, "Pretendard", "Apple SD Gothic Neo", sans-serif;
     }
+    body.modal-open { overflow: hidden; }
 
     main {
       max-width: 1120px;
@@ -104,6 +108,22 @@
       border: 1px solid #166534;
       background: #143624;
       color: #4ade80;
+    }
+    .pill--grade-a { border-color: #166534; background: #143624; color: #4ade80; }
+    .pill--grade-b { border-color: #a16207; background: #3b2a0d; color: #facc15; }
+    .pill--grade-c { border-color: #991b1b; background: #3b1219; color: #f87171; }
+
+    .card--clickable {
+      cursor: pointer;
+      transition: border-color 0.15s ease, transform 0.15s ease, box-shadow 0.15s ease;
+    }
+    .card--clickable:hover {
+      border-color: #60a5fa;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+    }
+    .card--clickable:focus-visible {
+      outline: 3px solid #60a5fa;
+      outline-offset: 2px;
     }
 
     .btn-row {
@@ -223,9 +243,458 @@
       padding-top: 8px;
       border-top: 1px solid rgba(42, 57, 88, 0.7);
     }
+    .card-footer-actions {
+      display: inline-flex;
+      align-items: center;
+      gap: 12px;
+      margin-left: auto;
+    }
+    .card-click-hint {
+      font-size: 0.82rem;
+      color: #60a5fa;
+      font-weight: 600;
+    }
 
     @container (max-width: 540px) {
       .metrics-grid { grid-template-columns: 1fr; }
+    }
+
+    /* 3-tab detailed report modal */
+    .report-modal-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 1000;
+      background: rgba(7, 11, 20, 0.84);
+      backdrop-filter: blur(4px);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+    }
+    .report-modal-backdrop[hidden] { display: none; }
+
+    .report-modal {
+      width: min(1040px, 100%);
+      max-height: min(92vh, 760px);
+      background: #111827;
+      border: 1px solid #33476b;
+      border-radius: 18px;
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65);
+      display: grid;
+      grid-template-columns: 280px 1fr;
+      overflow: hidden;
+    }
+
+    .report-modal-rail {
+      background: #0d1320;
+      border-right: 1px solid var(--border);
+      padding: 20px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      min-width: 0;
+    }
+
+    .modal-trip-meta {
+      font-size: 0.84rem;
+      color: var(--muted);
+      line-height: 1.4;
+      padding: 0 4px;
+    }
+    .modal-trip-meta strong {
+      display: block;
+      color: var(--text);
+      font-size: 0.96rem;
+      margin-bottom: 2px;
+    }
+
+    .modal-score-card {
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 14px;
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+
+    .modal-score-ring-wrap {
+      position: relative;
+      width: 92px;
+      height: 92px;
+      flex-shrink: 0;
+      display: grid;
+      place-items: center;
+    }
+    .modal-score-ring-svg {
+      width: 92px;
+      height: 92px;
+      transform: rotate(-90deg);
+    }
+    .modal-score-ring-track {
+      fill: none;
+      stroke: #1f2b44;
+      stroke-width: 9;
+    }
+    .modal-score-ring-fill {
+      fill: none;
+      stroke: var(--grade-a);
+      stroke-width: 9;
+      stroke-linecap: round;
+      transition: stroke-dashoffset 0.25s ease, stroke 0.2s ease;
+    }
+    .modal-score-num {
+      position: absolute;
+      font-size: 1.45rem;
+      font-weight: 800;
+      color: var(--text);
+    }
+    .modal-score-info {
+      display: grid;
+      gap: 2px;
+      min-width: 0;
+    }
+    .modal-score-label { font-size: 0.78rem; color: var(--muted); }
+    .modal-score-grade { font-size: 1.25rem; font-weight: 800; }
+    .modal-score-hb { font-size: 0.84rem; color: var(--muted); font-weight: 600; }
+
+    .modal-tabs {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .modal-tab {
+      width: 100%;
+      text-align: left;
+      padding: 12px 14px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: var(--surface-alt);
+      color: var(--text);
+      font: inherit;
+      cursor: pointer;
+      display: grid;
+      gap: 4px;
+      transition: background 0.15s ease, border-color 0.15s ease;
+    }
+    .modal-tab:hover { border-color: #60a5fa; }
+    .modal-tab.is-active {
+      background: #2563eb;
+      border-color: #60a5fa;
+      color: #ffffff;
+    }
+    .modal-tab-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-weight: 800;
+      font-size: 0.92rem;
+    }
+    .modal-tab-badge {
+      font-size: 0.74rem;
+      font-weight: 600;
+      color: #64748b;
+      flex-shrink: 0;
+    }
+    .modal-tab.is-active .modal-tab-badge { color: #dbeafe; }
+    .modal-tab-sub {
+      font-size: 0.76rem;
+      color: var(--muted);
+    }
+    .modal-tab.is-active .modal-tab-sub { color: #dbeafe; }
+
+    .report-modal-stage {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      min-height: 0;
+      padding: 20px 22px;
+      gap: 16px;
+    }
+
+    .modal-stage-header {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .modal-stage-title {
+      margin: 0;
+      font-size: 1.2rem;
+      font-weight: 800;
+      line-height: 1.3;
+    }
+    .modal-stage-time {
+      margin-top: 2px;
+      font-size: 0.86rem;
+      color: var(--muted);
+    }
+    .modal-close-btn {
+      min-width: 40px;
+      min-height: 40px;
+      padding: 6px 12px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: #263452;
+      color: var(--text);
+      font: inherit;
+      font-weight: 800;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+
+    .modal-body {
+      flex: 1 1 auto;
+      overflow-y: auto;
+      display: grid;
+      gap: 14px;
+      align-content: start;
+      padding-right: 2px;
+    }
+
+    .modal-panel {
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px 18px;
+      display: grid;
+      gap: 12px;
+    }
+    .modal-panel-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .modal-panel-title {
+      margin: 0;
+      font-size: 1rem;
+      font-weight: 800;
+    }
+    .modal-auto-pct {
+      font-size: 1.28rem;
+      font-weight: 800;
+      color: var(--auto);
+    }
+
+    .modal-cards-2x2 {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+    }
+    .modal-ctrl-card {
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      border-left-width: 5px;
+      border-radius: 12px;
+      padding: 14px 16px;
+      display: grid;
+      gap: 8px;
+    }
+    .modal-ctrl-card--auto { border-left-color: var(--auto); }
+    .modal-ctrl-card--steer { border-left-color: var(--steer); }
+    .modal-ctrl-card--gas { border-left-color: var(--pedal); }
+    .modal-ctrl-card--brake { border-left-color: var(--danger); }
+
+    .modal-ctrl-top {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .modal-ctrl-icon {
+      width: 40px;
+      height: 40px;
+      border-radius: 50%;
+      object-fit: cover;
+      flex-shrink: 0;
+    }
+    .modal-ctrl-name { font-size: 1rem; font-weight: 800; }
+    .modal-ctrl-desc { font-size: 0.8rem; color: var(--muted); }
+    .modal-ctrl-val {
+      font-size: 1.18rem;
+      font-weight: 800;
+      text-align: right;
+      color: var(--text);
+    }
+
+    .modal-speed-top {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 12px;
+    }
+    .modal-big-num {
+      font-size: 1.7rem;
+      font-weight: 800;
+      line-height: 1.15;
+    }
+    .modal-ded-list {
+      display: grid;
+      gap: 8px;
+    }
+    .modal-ded-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 0.88rem;
+    }
+    .modal-ded-pts {
+      font-weight: 800;
+      color: var(--steer);
+      flex-shrink: 0;
+    }
+
+    .modal-smooth-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+    }
+    .modal-smooth-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .modal-smooth-score {
+      font-size: 1.45rem;
+      font-weight: 800;
+    }
+    .modal-progress-track {
+      height: 14px;
+      border-radius: 999px;
+      background: #0d1320;
+      overflow: hidden;
+    }
+    .modal-progress-fill {
+      height: 100%;
+      border-radius: 999px;
+    }
+
+    .modal-hb-layout {
+      display: grid;
+      grid-template-columns: 270px 1fr;
+      gap: 12px;
+    }
+    .modal-hb-split {
+      display: grid;
+      gap: 0;
+      padding: 0;
+      overflow: hidden;
+    }
+    .modal-hb-half {
+      padding: 16px 18px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .modal-hb-half + .modal-hb-half {
+      border-top: 1px solid var(--border);
+    }
+    .modal-hb-cnt {
+      font-size: 1.65rem;
+      font-weight: 800;
+      flex-shrink: 0;
+    }
+    .modal-events-list {
+      display: grid;
+      gap: 8px;
+    }
+    .modal-event-row {
+      background: #0d1320;
+      border-radius: 10px;
+      padding: 10px 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 0.9rem;
+    }
+    .modal-event-decel {
+      font-weight: 800;
+      flex-shrink: 0;
+    }
+
+    .modal-footer {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding-top: 10px;
+      border-top: 1px solid var(--border);
+    }
+    .modal-footer-left {
+      display: inline-flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .modal-page-ind {
+      font-size: 0.92rem;
+      font-weight: 800;
+      color: var(--muted);
+    }
+    .modal-dots {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .modal-dot {
+      width: 10px;
+      height: 10px;
+      padding: 0;
+      border: 0;
+      border-radius: 50%;
+      background: #2f3f5e;
+      cursor: pointer;
+    }
+    .modal-dot.is-active {
+      width: 12px;
+      height: 12px;
+      background: #60a5fa;
+    }
+    .modal-footer-btns {
+      display: inline-flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .btn--primary {
+      background: #2563eb;
+      border-color: #60a5fa;
+      color: #ffffff;
+    }
+
+    @media (max-width: 820px) {
+      .report-modal {
+        grid-template-columns: 1fr;
+        max-height: 94vh;
+      }
+      .report-modal-rail {
+        border-right: 0;
+        border-bottom: 1px solid var(--border);
+        padding: 14px;
+        gap: 10px;
+      }
+      .modal-tabs {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 6px;
+      }
+      .modal-tab {
+        padding: 8px 10px;
+      }
+      .modal-tab-badge, .modal-tab-sub { display: none; }
+      .modal-cards-2x2,
+      .modal-speed-top,
+      .modal-smooth-grid,
+      .modal-hb-layout {
+        grid-template-columns: 1fr;
+      }
+      .report-modal-stage {
+        padding: 14px 16px;
+      }
     }
   </style>
 </head>
@@ -253,12 +722,108 @@
     <section id="reportsContainer" class="reports-list" aria-live="polite"></section>
   </main>
 
+  <div id="reportModalBackdrop" class="report-modal-backdrop" hidden>
+    <div id="reportModal" class="report-modal" role="dialog" aria-modal="true" aria-labelledby="modalPageTitle">
+      <aside class="report-modal-rail">
+        <div id="modalTripMeta" class="modal-trip-meta">
+          <strong id="modalVehicleName">CarrotPilot</strong>
+          <span id="modalTripSummary">-</span>
+        </div>
+
+        <div class="modal-score-card">
+          <div class="modal-score-ring-wrap">
+            <svg class="modal-score-ring-svg" viewBox="0 0 100 100" aria-hidden="true">
+              <circle class="modal-score-ring-track" cx="50" cy="50" r="42"></circle>
+              <circle id="modalScoreRing" class="modal-score-ring-fill" cx="50" cy="50" r="42"></circle>
+            </svg>
+            <span id="modalScoreValue" class="modal-score-num">0</span>
+          </div>
+          <div class="modal-score-info">
+            <span class="modal-score-label">종합 주행 점수</span>
+            <span id="modalScoreGrade" class="modal-score-grade">Grade -</span>
+            <span id="modalScoreHb" class="modal-score-hb">급정거 0회</span>
+          </div>
+        </div>
+
+        <div class="modal-tabs" role="tablist" aria-label="주행 리포트 상세 탭">
+          <button class="modal-tab is-active" type="button" role="tab" aria-selected="true" data-tab="0">
+            <span class="modal-tab-top">
+              <span>1. 제어 비율</span>
+              <span class="modal-tab-badge">비율·시간</span>
+            </span>
+            <span class="modal-tab-sub">페이지 1 / 3</span>
+          </button>
+          <button class="modal-tab" type="button" role="tab" aria-selected="false" data-tab="1">
+            <span class="modal-tab-top">
+              <span>2. 속도·승차감</span>
+              <span class="modal-tab-badge">품질점수</span>
+            </span>
+            <span class="modal-tab-sub">페이지 2 / 3</span>
+          </button>
+          <button class="modal-tab" type="button" role="tab" aria-selected="false" data-tab="2">
+            <span class="modal-tab-top">
+              <span>3. 급정거·저장</span>
+              <span class="modal-tab-badge">저장기록</span>
+            </span>
+            <span class="modal-tab-sub">페이지 3 / 3</span>
+          </button>
+        </div>
+      </aside>
+
+      <section class="report-modal-stage">
+        <header class="modal-stage-header">
+          <div>
+            <h2 id="modalPageTitle" class="modal-stage-title">1. 자동주행 vs 수동 제어 비율</h2>
+            <div id="modalTimeRange" class="modal-stage-time"></div>
+          </div>
+          <button id="btnModalClose" class="modal-close-btn" type="button" aria-label="닫기">✕</button>
+        </header>
+
+        <div id="modalBody" class="modal-body" role="tabpanel"></div>
+
+        <footer class="modal-footer">
+          <div class="modal-footer-left">
+            <span id="modalPageIndicator" class="modal-page-ind">1 / 3</span>
+            <div id="modalDots" class="modal-dots">
+              <button class="modal-dot is-active" type="button" data-dot="0" aria-label="1페이지"></button>
+              <button class="modal-dot" type="button" data-dot="1" aria-label="2페이지"></button>
+              <button class="modal-dot" type="button" data-dot="2" aria-label="3페이지"></button>
+            </div>
+          </div>
+          <div class="modal-footer-btns">
+            <button id="btnModalPrev" class="btn" type="button">&lt; 이전</button>
+            <button id="btnModalNext" class="btn" type="button">다음 &gt;</button>
+            <button id="btnModalDone" class="btn btn--primary" type="button">확인 · 닫기</button>
+          </div>
+        </footer>
+      </section>
+    </div>
+  </div>
+
   <script>
     "use strict";
 
     const bannerEl = document.getElementById("statusBanner");
     const reportCountEl = document.getElementById("reportCount");
     const reportsEl = document.getElementById("reportsContainer");
+    const modalBackdropEl = document.getElementById("reportModalBackdrop");
+    const modalEl = document.getElementById("reportModal");
+    const modalVehicleEl = document.getElementById("modalVehicleName");
+    const modalTripSummaryEl = document.getElementById("modalTripSummary");
+    const modalScoreRingEl = document.getElementById("modalScoreRing");
+    const modalScoreValueEl = document.getElementById("modalScoreValue");
+    const modalScoreGradeEl = document.getElementById("modalScoreGrade");
+    const modalScoreHbEl = document.getElementById("modalScoreHb");
+    const modalPageTitleEl = document.getElementById("modalPageTitle");
+    const modalTimeRangeEl = document.getElementById("modalTimeRange");
+    const modalBodyEl = document.getElementById("modalBody");
+    const modalPageIndEl = document.getElementById("modalPageIndicator");
+    const modalTabButtons = Array.from(document.querySelectorAll(".modal-tab"));
+    const modalDotButtons = Array.from(document.querySelectorAll(".modal-dot"));
+    const btnModalPrevEl = document.getElementById("btnModalPrev");
+    const btnModalNextEl = document.getElementById("btnModalNext");
+    const btnModalCloseEl = document.getElementById("btnModalClose");
+    const btnModalDoneEl = document.getElementById("btnModalDone");
 
     const CTRL_ICONS = {
       auto: "/shared-assets/icons/drive_report_auto.png",
@@ -266,6 +831,64 @@
       gas: "/shared-assets/icons/drive_report_gas.png",
       brake: "/shared-assets/icons/drive_report_brake.png",
     };
+
+    const PAGE_TITLES = [
+      "1. 자동주행 vs 수동 제어 비율",
+      "2. 주행 속도 및 승차감 품질",
+      "3. 급정거 분석 · 로컬 저장",
+    ];
+
+    const SCORE_RING_CIRC = 2 * Math.PI * 42;
+    let activeModalReport = null;
+    let activeModalPage = 0;
+    let modalReturnFocusEl = null;
+
+    function getGradeTone(report) {
+      const grade = String(report?.grade || "").trim().toUpperCase();
+      if (grade === "S" || grade === "A") return "grade-a";
+      if (grade === "B") return "grade-b";
+      if (grade === "C" || grade === "D" || grade === "F") return "grade-c";
+      const score = Number(report?.score ?? 0);
+      if (score >= 82) return "grade-a";
+      if (score >= 70) return "grade-b";
+      return "grade-c";
+    }
+
+    function getGradeColor(tone) {
+      if (tone === "grade-a") return "#22c55e";
+      if (tone === "grade-b") return "#facc15";
+      return "#ef4444";
+    }
+
+    function getScoreBarColor(score) {
+      const n = Number(score ?? 0);
+      if (n >= 82) return "#22c55e";
+      if (n >= 70) return "#facc15";
+      return "#ef4444";
+    }
+
+    function formatDurationKo(seconds) {
+      const totalS = Math.max(0, Math.round(Number(seconds || 0)));
+      const hours = Math.floor(totalS / 3600);
+      const rem = totalS % 3600;
+      const mins = Math.floor(rem / 60);
+      const secs = rem % 60;
+      const pad = (n) => String(n).padStart(2, "0");
+      if (hours > 0) return `${hours}시간 ${pad(mins)}분 ${pad(secs)}초`;
+      if (mins > 0) return `${mins}분 ${pad(secs)}초`;
+      return `${secs}초`;
+    }
+
+    function formatDurationCountKo(seconds, count) {
+      return `${formatDurationKo(seconds)} (${Math.max(0, Math.trunc(Number(count || 0)))}회)`;
+    }
+
+    function el(tag, className, text) {
+      const node = document.createElement(tag);
+      if (className) node.className = className;
+      if (text !== undefined && text !== null) node.textContent = String(text);
+      return node;
+    }
 
     function showBanner(msg) {
       bannerEl.textContent = msg;
@@ -279,60 +902,377 @@
     }
 
     function makeMetricBox(cls, label, text, iconSrc) {
-      const box = document.createElement("div");
-      box.className = "metric-box " + cls;
-      const wrap = document.createElement("span");
-      wrap.className = "metric-label-wrap";
+      const box = el("div", "metric-box " + cls);
+      const wrap = el("span", "metric-label-wrap");
       if (iconSrc) {
-        const img = document.createElement("img");
-        img.className = "metric-icon";
+        const img = el("img", "metric-icon");
         img.src = iconSrc;
         img.alt = "";
         wrap.appendChild(img);
       }
-      const lbl = document.createElement("span");
-      lbl.className = "metric-label";
-      lbl.textContent = label;
-      wrap.appendChild(lbl);
-      const val = document.createElement("span");
-      val.className = "metric-val";
-      val.textContent = text;
-      box.append(wrap, val);
+      wrap.appendChild(el("span", "metric-label", label));
+      box.append(wrap, el("span", "metric-val", text));
       return box;
+    }
+
+    function buildRatioBar(autoPct, steerPct, pedalPct) {
+      const bar = el("div", "ratio-bar");
+      for (const [cls, pct] of [
+        ["ratio-seg--auto", autoPct],
+        ["ratio-seg--steer", steerPct],
+        ["ratio-seg--pedal", pedalPct],
+      ]) {
+        if (pct > 0) {
+          const seg = el("div", cls);
+          seg.style.width = pct + "%";
+          bar.appendChild(seg);
+        }
+      }
+      return bar;
+    }
+
+    function buildLegendRow(autoPct, steerPct, pedalPct) {
+      const legend = el("div", "legend-row");
+      for (const [color, label, iconList] of [
+        ["var(--auto)", `자동주행 ${autoPct}%`, [CTRL_ICONS.auto]],
+        ["var(--steer)", `수동조향 ${steerPct}%`, [CTRL_ICONS.steer]],
+        ["var(--pedal)", `수동페달 ${pedalPct}%`, [CTRL_ICONS.gas, CTRL_ICONS.brake]],
+      ]) {
+        const item = el("span", "legend-item");
+        const dot = el("span", "legend-dot");
+        dot.style.background = color;
+        const iconWrap = el("span", "legend-icons");
+        for (const src of iconList) {
+          const img = el("img", "legend-icon");
+          img.src = src;
+          img.alt = "";
+          iconWrap.appendChild(img);
+        }
+        item.append(dot, iconWrap, el("span", "", label));
+        legend.appendChild(item);
+      }
+      return legend;
+    }
+
+    function buildModalControlsPage(report) {
+      const frag = document.createDocumentFragment();
+      const ratios = report.ratios || {};
+      const autoPct = Number(ratios.auto_pct || 0);
+      const steerPct = Number(ratios.steer_pct || 0);
+      const pedalPct = Number(ratios.pedal_pct || 0);
+
+      const durationText = report.duration_text || formatDurationKo(report.duration_s);
+      const movingText = report.moving_text || formatDurationKo(report.moving_s);
+      const idleText = report.idle_text || formatDurationKo(report.idle_s);
+
+      const topPanel = el("section", "modal-panel");
+      const head = el("div", "modal-panel-head");
+      head.append(
+        el("h3", "modal-panel-title", "자동주행 vs 수동 제어 비율"),
+        el("span", "modal-auto-pct", `자동주행 ${autoPct}%`),
+      );
+      const sub = el("div", "hint", `정차 제외 · 전체 ${durationText} (실주행 ${movingText} / 정차 ${idleText})`);
+      topPanel.append(head, sub, buildRatioBar(autoPct, steerPct, pedalPct), buildLegendRow(autoPct, steerPct, pedalPct));
+      frag.appendChild(topPanel);
+
+      const controls = report.controls || {};
+      const grid = el("div", "modal-cards-2x2");
+      const specs = [
+        ["modal-ctrl-card--auto", "자동주행", "오파 활성 누적", controls.auto || {}, CTRL_ICONS.auto],
+        ["modal-ctrl-card--steer", "수동조향", "핸들 개입 누적", controls.steer || {}, CTRL_ICONS.steer],
+        ["modal-ctrl-card--gas", "수동가속", "가속 페달 개입", controls.gas || {}, CTRL_ICONS.gas],
+        ["modal-ctrl-card--brake", "수동감속", "브레이크 페달 개입", controls.brake || {}, CTRL_ICONS.brake],
+      ];
+      for (const [cls, title, desc, data, iconSrc] of specs) {
+        const card = el("div", "modal-ctrl-card " + cls);
+        const top = el("div", "modal-ctrl-top");
+        const img = el("img", "modal-ctrl-icon");
+        img.src = iconSrc;
+        img.alt = "";
+        const meta = el("div");
+        meta.append(el("div", "modal-ctrl-name", title), el("div", "modal-ctrl-desc", desc));
+        top.append(img, meta);
+        const valText = data.text || formatDurationCountKo(data.seconds, data.count);
+        card.append(top, el("div", "modal-ctrl-val", valText));
+        grid.appendChild(card);
+      }
+      frag.appendChild(grid);
+      return frag;
+    }
+
+    function buildModalSpeedPage(report) {
+      const frag = document.createDocumentFragment();
+      const speed = report.speed || {};
+      const avgKph = Number(speed.avg_kph || 0);
+      const maxKph = Number(speed.max_kph || 0);
+      const longScore = Math.round(Number(speed.long_score ?? 0));
+      const latScore = Math.round(Number(speed.lat_score ?? 0));
+      const longJerk = Number(speed.long_jerk_rms || 0);
+      const latPeak = Number(speed.lat_accel_peak || 0);
+
+      const movingText = report.moving_text || formatDurationKo(report.moving_s);
+      const idleText = report.idle_text || formatDurationKo(report.idle_s);
+
+      const topRow = el("div", "modal-speed-top");
+      for (const [label, val, sub, color] of [
+        ["평균 주행 속도", `${avgKph.toFixed(1)} km/h`, `이동 ${movingText}`, "#60a5fa"],
+        ["최고 주행 속도", `${maxKph.toFixed(1)} km/h`, `정차 ${idleText}`, "var(--text)"],
+      ]) {
+        const card = el("section", "modal-panel");
+        const num = el("div", "modal-big-num", val);
+        num.style.color = color;
+        card.append(el("div", "hint", label), num, el("div", "hint", sub));
+        topRow.appendChild(card);
+      }
+
+      const dedCard = el("section", "modal-panel");
+      dedCard.appendChild(el("div", "hint", "감점 요약"));
+      const deductions = Array.isArray(report.deductions) ? report.deductions : [];
+      if (!deductions.length) {
+        const none = el("div", "modal-panel-title", "감점 없음 (매우 안정적)");
+        none.style.color = "var(--auto)";
+        dedCard.appendChild(none);
+      } else {
+        const list = el("div", "modal-ded-list");
+        for (const ded of deductions.slice(0, 4)) {
+          const row = el("div", "modal-ded-row");
+          row.append(
+            el("span", "", ded?.reason || ""),
+            el("span", "modal-ded-pts", `${Number(ded?.points || 0)}점`),
+          );
+          list.appendChild(row);
+        }
+        dedCard.appendChild(list);
+      }
+      topRow.appendChild(dedCard);
+      frag.appendChild(topRow);
+
+      const smoothGrid = el("div", "modal-smooth-grid");
+      const smoothItems = [
+        ["가감속 부드러움 (종방향)", longScore, `종방향 저크 RMS ${longJerk.toFixed(2)} m/s³`, "낮을수록 부드러운 가감속"],
+        ["조향 쏠림 안정성 (횡방향)", latScore, `최대 횡가속도 ${latPeak.toFixed(2)} m/s²`, "코너링 안정성 지표"],
+      ];
+      for (const [label, sc, metricTxt, helperTxt] of smoothItems) {
+        const card = el("section", "modal-panel");
+        const col = getScoreBarColor(sc);
+        const sHead = el("div", "modal-smooth-head");
+        const sScore = el("span", "modal-smooth-score", `${sc}점`);
+        sScore.style.color = col;
+        sHead.append(el("span", "modal-panel-title", label), sScore);
+
+        const track = el("div", "modal-progress-track");
+        const fill = el("div", "modal-progress-fill");
+        fill.style.width = `${Math.max(4, Math.min(100, sc))}%`;
+        fill.style.background = col;
+        track.appendChild(fill);
+
+        const metricEl = el("div", "", metricTxt);
+        metricEl.style.fontWeight = "700";
+        card.append(sHead, track, metricEl, el("div", "hint", helperTxt));
+        smoothGrid.appendChild(card);
+      }
+      frag.appendChild(smoothGrid);
+      return frag;
+    }
+
+    function buildModalHardBrakePage(report) {
+      const frag = document.createDocumentFragment();
+      const hb = report.hard_brakes || {};
+      const autoCnt = Number(hb.auto_count || 0);
+      const manualCnt = Number(hb.manual_count || 0);
+      const totalCnt = Number(hb.total_count ?? (autoCnt + manualCnt));
+      const autoPeak = Number(hb.auto_peak_decel || 0);
+      const manualPeak = Number(hb.manual_peak_decel || 0);
+      const events = Array.isArray(hb.events) ? hb.events : [];
+
+      const topLayout = el("div", "modal-hb-layout");
+
+      const splitCard = el("section", "modal-panel modal-hb-split");
+      const splitRows = [
+        [
+          "자동주행 급정거",
+          autoCnt,
+          autoPeak < -0.05 ? `최대 감속 ${autoPeak.toFixed(2)} m/s²` : "최대 감속 0.00 m/s²",
+          autoCnt === 0 ? "var(--auto)" : "var(--steer)",
+        ],
+        [
+          "수동 급정거",
+          manualCnt,
+          manualPeak < -0.05 ? `최대 감속 ${manualPeak.toFixed(2)} m/s²` : "최대 감속 0.00 m/s²",
+          manualCnt === 0 ? "var(--text)" : "var(--danger)",
+        ],
+      ];
+      for (const [title, cnt, peakTxt, col] of splitRows) {
+        const half = el("div", "modal-hb-half");
+        const left = el("div");
+        left.append(el("div", "modal-panel-title", title), el("div", "hint", peakTxt));
+        const right = el("div", "modal-hb-cnt", `${cnt}회`);
+        right.style.color = col;
+        half.append(left, right);
+        splitCard.appendChild(half);
+      }
+      topLayout.appendChild(splitCard);
+
+      const eventsCard = el("section", "modal-panel");
+      const evHead = el("div", "modal-panel-head");
+      const totBadge = el("span", `pill ${totalCnt > 0 ? "pill--grade-b" : "pill--grade-a"}`, `총 ${totalCnt}회`);
+      evHead.append(el("h3", "modal-panel-title", "급감속 이벤트 (≤ -2.8 m/s²)"), totBadge);
+      eventsCard.appendChild(evHead);
+
+      if (!events.length) {
+        const emptyEv = el("div", "hint", "감지된 급감속 이벤트가 없습니다.");
+        emptyEv.style.padding = "18px 0";
+        emptyEv.style.textAlign = "center";
+        eventsCard.appendChild(emptyEv);
+      } else {
+        const list = el("div", "modal-events-list");
+        for (const ev of events) {
+          const row = el("div", "modal-event-row");
+          const srcLabel = ev?.source_label || (ev?.source === "manual" ? "수동" : "자동주행");
+          const tStr = ev?.time_str || "";
+          const vStart = Math.round(Number(ev?.start_speed_kph || 0));
+          const vEnd = Math.round(Number(ev?.end_speed_kph || 0));
+          const decel = Number(ev?.peak_decel || 0);
+          const decelEl = el("span", "modal-event-decel", `${decel.toFixed(2)} m/s²`);
+          decelEl.style.color = decel <= -2.8 ? "var(--danger)" : "var(--steer)";
+          row.append(
+            el("span", "", `${tStr} [${srcLabel}] ${vStart} → ${vEnd} km/h`),
+            decelEl,
+          );
+          list.appendChild(row);
+        }
+        eventsCard.appendChild(list);
+      }
+      topLayout.appendChild(eventsCard);
+      frag.appendChild(topLayout);
+
+      const filePanel = el("section", "modal-panel");
+      filePanel.append(
+        el("div", "hint", `저장 위치: ${report.file_path || "/data/drive_reports/..."}`),
+        (() => {
+          const msg = el("div", "modal-panel-title", "주행 리포트가 단말에 저장되었습니다.");
+          msg.style.color = "var(--auto)";
+          return msg;
+        })(),
+      );
+      frag.appendChild(filePanel);
+      return frag;
+    }
+
+    function renderModalPage(page) {
+      if (!activeModalReport) return;
+      const safePage = Math.max(0, Math.min(2, Number(page || 0)));
+      activeModalPage = safePage;
+
+      modalPageTitleEl.textContent = PAGE_TITLES[safePage];
+      modalTimeRangeEl.textContent = activeModalReport.time_range_label || activeModalReport.report_id || "";
+      modalPageIndEl.textContent = `${safePage + 1} / 3`;
+
+      for (const btn of modalTabButtons) {
+        const idx = Number(btn.dataset.tab || 0);
+        const active = idx === safePage;
+        btn.classList.toggle("is-active", active);
+        btn.setAttribute("aria-selected", active ? "true" : "false");
+      }
+      for (const dot of modalDotButtons) {
+        const idx = Number(dot.dataset.dot || 0);
+        dot.classList.toggle("is-active", idx === safePage);
+      }
+      btnModalPrevEl.disabled = safePage <= 0;
+      btnModalNextEl.disabled = safePage >= 2;
+
+      modalBodyEl.innerHTML = "";
+      if (safePage === 0) {
+        modalBodyEl.appendChild(buildModalControlsPage(activeModalReport));
+      } else if (safePage === 1) {
+        modalBodyEl.appendChild(buildModalSpeedPage(activeModalReport));
+      } else {
+        modalBodyEl.appendChild(buildModalHardBrakePage(activeModalReport));
+      }
+      modalBodyEl.scrollTop = 0;
+    }
+
+    function openReportModal(report, initialPage = 0, openerEl = null) {
+      if (!report) return;
+      activeModalReport = report;
+      modalReturnFocusEl = openerEl || document.activeElement;
+
+      const tone = getGradeTone(report);
+      const toneColor = getGradeColor(tone);
+      const score = Math.max(0, Math.min(100, Math.round(Number(report.score ?? 0))));
+      const grade = report.grade || "-";
+      const hb = report.hard_brakes || {};
+      const hbTotal = Number(hb.total_count ?? ((Number(hb.auto_count || 0)) + (Number(hb.manual_count || 0))));
+
+      modalVehicleEl.textContent = report.vehicle_name || "CarrotPilot";
+      modalTripSummaryEl.textContent = `${Number(report.distance_km || 0).toFixed(1)}km · ${report.duration_text || formatDurationKo(report.duration_s)}`;
+      modalScoreValueEl.textContent = String(score);
+      modalScoreGradeEl.textContent = `Grade ${grade}`;
+      modalScoreGradeEl.style.color = toneColor;
+      modalScoreHbEl.textContent = `급정거 ${hbTotal}회`;
+      modalScoreHbEl.style.color = hbTotal > 0 ? "var(--steer)" : "var(--muted)";
+
+      modalScoreRingEl.style.stroke = toneColor;
+      modalScoreRingEl.style.strokeDasharray = SCORE_RING_CIRC.toFixed(2);
+      modalScoreRingEl.style.strokeDashoffset = (SCORE_RING_CIRC * (1 - score / 100)).toFixed(2);
+
+      modalBackdropEl.hidden = false;
+      document.body.classList.add("modal-open");
+      renderModalPage(initialPage);
+      btnModalCloseEl.focus();
+    }
+
+    function closeReportModal() {
+      if (modalBackdropEl.hidden) return;
+      modalBackdropEl.hidden = true;
+      document.body.classList.remove("modal-open");
+      activeModalReport = null;
+      if (modalReturnFocusEl && typeof modalReturnFocusEl.focus === "function") {
+        modalReturnFocusEl.focus();
+      }
+      modalReturnFocusEl = null;
     }
 
     function renderReports(reports) {
       reportsEl.innerHTML = "";
       reportCountEl.textContent = String(reports.length);
       if (!reports.length) {
-        const empty = document.createElement("article");
-        empty.className = "card";
-        const p = document.createElement("p");
+        const empty = el("article", "card");
+        const p = el("p", "", "저장된 주행 품질 리포트가 아직 없습니다. (300m 또는 1분 이상 주행 후 P 변속 시 자동 저장)");
         p.style.margin = "0";
         p.style.color = "var(--muted)";
-        p.textContent = "저장된 주행 품질 리포트가 아직 없습니다. (300m 또는 1분 이상 주행 후 P 변속 시 자동 저장)";
         empty.appendChild(p);
         reportsEl.appendChild(empty);
         return;
       }
 
       for (const r of reports) {
-        const card = document.createElement("article");
-        card.className = "card";
+        const tone = getGradeTone(r);
+        const label = `${r.time_range_label || r.report_id} · ${Number(r.distance_km || 0).toFixed(1)}km · 총 ${r.duration_text || ""} (정차 ${r.idle_text || "0초"})`;
 
-        const header = document.createElement("header");
-        header.className = "card-header";
-        const titleWrap = document.createElement("div");
-        const title = document.createElement("h3");
-        title.textContent = `${r.time_range_label || r.report_id} · ${Number(r.distance_km || 0).toFixed(1)}km · 총 ${r.duration_text || ""} (정차 ${r.idle_text || "0초"})`;
-        const sub = document.createElement("div");
-        sub.className = "hint";
-        sub.textContent = `${r.vehicle_name || "CarrotPilot"} · 종합 ${r.score ?? 0}점 (Grade ${r.grade || "-"}) · 제어 비율은 정차 제외 실주행 기준`;
+        const card = el("article", "card card--clickable");
+        card.tabIndex = 0;
+        card.setAttribute("role", "button");
+        card.setAttribute("aria-label", `${label} 상세 리포트 열기`);
+        card.addEventListener("click", (e) => {
+          if (e.target && e.target.closest && e.target.closest("button, a")) return;
+          openReportModal(r, 0, card);
+        });
+        card.addEventListener("keydown", (e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            if (e.target && e.target.closest && e.target.closest("button, a")) return;
+            e.preventDefault();
+            openReportModal(r, 0, card);
+          }
+        });
+
+        const header = el("header", "card-header");
+        const titleWrap = el("div");
+        const title = el("h3", "", label);
+        const sub = el("div", "hint", `${r.vehicle_name || "CarrotPilot"} · 종합 ${r.score ?? 0}점 (Grade ${r.grade || "-"}) · 제어 비율은 정차 제외 실주행 기준`);
         titleWrap.append(title, sub);
 
-        const badge = document.createElement("span");
-        badge.className = "pill";
-        badge.textContent = `${r.score ?? 0}점 · Grade ${r.grade || "-"}`;
+        const badge = el("span", `pill pill--${tone}`, `${r.score ?? 0}점 · Grade ${r.grade || "-"}`);
         header.append(titleWrap, badge);
 
         const ratios = r.ratios || {};
@@ -340,47 +1280,8 @@
         const steerPct = Number(ratios.steer_pct || 0);
         const pedalPct = Number(ratios.pedal_pct || 0);
 
-        const bar = document.createElement("div");
-        bar.className = "ratio-bar";
-        for (const [cls, pct] of [["ratio-seg--auto", autoPct], ["ratio-seg--steer", steerPct], ["ratio-seg--pedal", pedalPct]]) {
-          if (pct > 0) {
-            const seg = document.createElement("div");
-            seg.className = cls;
-            seg.style.width = pct + "%";
-            bar.appendChild(seg);
-          }
-        }
-
-        const legend = document.createElement("div");
-        legend.className = "legend-row";
-        for (const [color, label, iconList] of [
-          ["var(--auto)", `자동주행 ${autoPct}%`, [CTRL_ICONS.auto]],
-          ["var(--steer)", `수동조향 ${steerPct}%`, [CTRL_ICONS.steer]],
-          ["var(--pedal)", `수동페달 ${pedalPct}%`, [CTRL_ICONS.gas, CTRL_ICONS.brake]],
-        ]) {
-          const item = document.createElement("span");
-          item.className = "legend-item";
-          const dot = document.createElement("span");
-          dot.className = "legend-dot";
-          dot.style.background = color;
-          const iconWrap = document.createElement("span");
-          iconWrap.className = "legend-icons";
-          for (const src of iconList) {
-            const img = document.createElement("img");
-            img.className = "legend-icon";
-            img.src = src;
-            img.alt = "";
-            iconWrap.appendChild(img);
-          }
-          const txt = document.createElement("span");
-          txt.textContent = label;
-          item.append(dot, iconWrap, txt);
-          legend.appendChild(item);
-        }
-
         const controls = r.controls || {};
-        const grid = document.createElement("div");
-        grid.className = "metrics-grid";
+        const grid = el("div", "metrics-grid");
         grid.append(
           makeMetricBox("metric-box--auto", "자동주행", (controls.auto && controls.auto.text) || "0초 (0회)", CTRL_ICONS.auto),
           makeMetricBox("metric-box--steer", "수동조향", (controls.steer && controls.steer.text) || "0초 (0회)", CTRL_ICONS.steer),
@@ -390,33 +1291,30 @@
 
         const spd = r.speed || {};
         const hb = r.hard_brakes || {};
-        const subRow = document.createElement("div");
-        subRow.className = "sub-row";
-        const speedInfo = document.createElement("span");
-        speedInfo.textContent = `평균 ${Number(spd.avg_kph || 0).toFixed(1)} km/h · 최고 ${Number(spd.max_kph || 0).toFixed(1)} km/h`;
-        const hbInfo = document.createElement("span");
-        hbInfo.textContent = `급정거 (≤ -2.8 m/s²): 자동주행 ${hb.auto_count ?? 0}회 / 수동 ${hb.manual_count ?? 0}회`;
-        subRow.append(speedInfo, hbInfo);
+        const subRow = el("div", "sub-row");
+        subRow.append(
+          el("span", "", `평균 ${Number(spd.avg_kph || 0).toFixed(1)} km/h · 최고 ${Number(spd.max_kph || 0).toFixed(1)} km/h`),
+          el("span", "", `급정거 (≤ -2.8 m/s²): 자동주행 ${hb.auto_count ?? 0}회 / 수동 ${hb.manual_count ?? 0}회`),
+        );
 
-        const footer = document.createElement("footer");
-        footer.className = "card-footer";
-        const pathSpan = document.createElement("span");
-        pathSpan.className = "hint";
-        pathSpan.textContent = r.file_path || "";
+        const footer = el("footer", "card-footer");
+        const pathSpan = el("span", "hint", r.file_path || "");
+        const actions = el("div", "card-footer-actions");
+        const clickHint = el("span", "card-click-hint", "클릭하여 상세 보기");
 
-        const delBtn = document.createElement("button");
+        const delBtn = el("button", "btn btn--danger", "삭제");
         delBtn.type = "button";
-        delBtn.className = "btn btn--danger";
-        delBtn.textContent = "삭제";
-        delBtn.addEventListener("click", async () => {
+        delBtn.addEventListener("click", async (e) => {
+          e.stopPropagation();
           delBtn.disabled = true;
           const res = await apiJson(`/api/drive-reports/${encodeURIComponent(r.report_id)}`, { method: "DELETE" });
           if (res.ok) showBanner(`리포트(${r.report_id})를 삭제했습니다.`);
           await loadReports();
         });
 
-        footer.append(pathSpan, delBtn);
-        card.append(header, bar, legend, grid, subRow, footer);
+        actions.append(clickHint, delBtn);
+        footer.append(pathSpan, actions);
+        card.append(header, buildRatioBar(autoPct, steerPct, pedalPct), buildLegendRow(autoPct, steerPct, pedalPct), grid, subRow, footer);
         reportsEl.appendChild(card);
       }
     }
@@ -427,6 +1325,33 @@
         renderReports(res.data.reports || []);
       }
     }
+
+    for (const btn of modalTabButtons) {
+      btn.addEventListener("click", () => renderModalPage(Number(btn.dataset.tab || 0)));
+    }
+    for (const dot of modalDotButtons) {
+      dot.addEventListener("click", () => renderModalPage(Number(dot.dataset.dot || 0)));
+    }
+    btnModalPrevEl.addEventListener("click", () => renderModalPage(activeModalPage - 1));
+    btnModalNextEl.addEventListener("click", () => renderModalPage(activeModalPage + 1));
+    btnModalCloseEl.addEventListener("click", closeReportModal);
+    btnModalDoneEl.addEventListener("click", closeReportModal);
+    modalBackdropEl.addEventListener("click", (e) => {
+      if (e.target === modalBackdropEl) closeReportModal();
+    });
+    document.addEventListener("keydown", (e) => {
+      if (modalBackdropEl.hidden) return;
+      if (e.key === "Escape") {
+        e.preventDefault();
+        closeReportModal();
+      } else if (e.key === "ArrowLeft" && activeModalPage > 0) {
+        e.preventDefault();
+        renderModalPage(activeModalPage - 1);
+      } else if (e.key === "ArrowRight" && activeModalPage < 2) {
+        e.preventDefault();
+        renderModalPage(activeModalPage + 1);
+      }
+    });
 
     document.getElementById("btnRefreshReports").addEventListener("click", loadReports);
     loadReports();

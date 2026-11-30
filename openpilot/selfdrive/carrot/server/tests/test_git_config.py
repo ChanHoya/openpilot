@@ -500,3 +500,52 @@ def test_pull_refuses_divergence_without_merging_other_history(web_dispatcher, a
   result = dispatch(dispatcher, api, "git_pull")
   assert not result["ok"], result
   assert git(device, "rev-parse", "HEAD") == before
+
+
+@pytest.mark.parametrize("api", ["job", "sync"])
+def test_web_reset_to_upstream_handles_force_pushed_branch_and_reports_updated(web_dispatcher, api):
+  dispatcher, device, commands = web_dispatcher
+  seed = device.parent / "seed"
+  remote = device.parent / "origin.git"
+  git(device, "pull", "--ff-only")
+  (seed / "version.txt").write_text("rebased\n")
+  git(seed, "commit", "--amend", "-am", "rebased update")
+  git(seed, "push", "--force", str(remote), "carrot-wip")
+  expected = git(remote, "rev-parse", "refs/heads/carrot-wip")
+
+  # Fast-forward pull refuses the rebased/force-pushed branch.
+  pull_res = dispatch(dispatcher, api, "git_pull")
+  assert not pull_res["ok"]
+
+  commands.clear()
+  (device / "version.txt").write_text("user change\n")
+  res = dispatch(dispatcher, api, "git_reset", mode="hard", target="@{u}")
+
+  assert res["ok"], res
+  assert res["updated"] is True
+  assert git(device, "rev-parse", "HEAD") == expected
+  assert (device / "version.txt").read_text() == "rebased\n"
+  fetch = ["git", "fetch", "--prune", "--no-recurse-submodules", "origin", "+refs/heads/carrot-wip:refs/remotes/origin/carrot-wip"]
+  assert commands.index(fetch) < commands.index(["git", "reset", "--hard", "@{u}"])
+
+  # Second run when already matching @{u} succeeds with updated=False.
+  res2 = dispatch(dispatcher, api, "git_reset", mode="hard", target="@{u}")
+  assert res2["ok"], res2
+  assert res2["updated"] is False
+
+
+@pytest.mark.parametrize("api", ["job", "sync"])
+@pytest.mark.parametrize("failure_mode", ["broken_remote", "detached_head"])
+def test_web_reset_to_upstream_failure_preserves_local_changes(web_dispatcher, api, failure_mode):
+  dispatcher, device, commands = web_dispatcher
+  if failure_mode == "broken_remote":
+    git(device, "remote", "set-url", "origin", str(device / "missing.git"))
+  else:
+    git(device, "checkout", "--detach", "HEAD")
+  (device / "version.txt").write_text("keep my changes\n")
+
+  res = dispatch(dispatcher, api, "git_reset", mode="hard", target="@{u}")
+
+  assert not res["ok"], res
+  assert not any(cmd[:2] == ["git", "reset"] for cmd in commands)
+  assert (device / "version.txt").read_text() == "keep my changes\n"

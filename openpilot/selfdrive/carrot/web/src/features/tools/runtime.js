@@ -1191,11 +1191,25 @@ function initToolsPage() {
 
   async function runGitResetMode(mode) {
     const safeMode = String(mode || "hard").trim().toLowerCase();
-    const title = `git reset --${safeMode}`;
-    const message = UI_STRINGS[LANG].git_reset_confirm || "Run git reset?";
-    if (!await appConfirm(`${message}\n\nHEAD`, { title })) return;
+    const isOrigin = safeMode === "origin";
+    const gitMode = isOrigin ? "hard" : safeMode;
+    const target = isOrigin ? "@{u}" : "HEAD";
+    const title = isOrigin ? "git reset --hard @{u}" : `git reset --${gitMode}`;
+    const message = isOrigin
+      ? (UI_STRINGS[LANG].git_reset_origin_confirm || "Fetch latest commits from origin and hard-reset to @{u}?")
+      : (UI_STRINGS[LANG].git_reset_confirm || "Run git reset?");
+    if (!await appConfirm(`${message}\n\n${target}`, { title })) return;
     try {
-      await runTool("git_reset", { mode: safeMode, target: "HEAD" });
+      const result = await runTool("git_reset", { mode: gitMode, target });
+      if (isOrigin) {
+        await refreshToolsMetaInfo();
+        await refreshGitPullStatus({ force: true });
+        if (result?.updated && await appConfirm(UI_STRINGS[LANG].confirm_reboot || "Reboot now?", {
+          title: UI_STRINGS[LANG].reboot || "Reboot",
+        })) {
+          await runTool("reboot");
+        }
+      }
     } catch (e) {
       showError("git_reset", e);
     }
@@ -1205,9 +1219,10 @@ function initToolsPage() {
     const mode = await openAppDialog({
       mode: "choice",
       title: "git reset",
-      message: getUIText("git_reset_head_prompt", "Select reset mode based on HEAD."),
+      message: getUIText("git_reset_head_prompt", "Select a git reset mode."),
       cancelLabel: UI_STRINGS[LANG].cancel || "Cancel",
       choices: [
+        { label: "reset to origin", value: "origin", danger: true },
         { label: "reset hard", value: "hard", danger: true },
         { label: "reset mixed", value: "mixed" },
         { label: "reset soft", value: "soft" },

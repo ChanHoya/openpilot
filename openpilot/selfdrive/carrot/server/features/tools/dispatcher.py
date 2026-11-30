@@ -355,6 +355,43 @@ async def _run_tool_job(job: Dict[str, Any]) -> None:
         )
         return
 
+      if target in ("@{u}", "@{upstream}"):
+        jobs.progress(job, message="fetch upstream", current=1, total=2)
+        rc_config, out_config, _target_head = await run_locked_thread(prepare_git_pull, repo_dir)
+        clear_git_status_cache()
+        jobs.append(job, out_config + "\n")
+        if rc_config != 0:
+          jobs.finish(job, ok=False, result=jobs.result_from_log(job, rc_config))
+          return
+
+        rc_before, before_out = await jobs.capture_exec(["git", "rev-parse", "HEAD"], cwd=repo_dir, timeout=10)
+        before_head = before_out.strip() if rc_before == 0 else ""
+
+        jobs.progress(job, message=f"git reset --{mode} {target}", current=2, total=2)
+        jobs.append(job, f"\n$ git reset --{mode} {target}\n")
+        rc = await jobs.stream_exec(job, ["git", "reset", f"--{mode}", target], cwd=repo_dir, timeout=120)
+        rc_after, after_out = await jobs.capture_exec(["git", "rev-parse", "HEAD"], cwd=repo_dir, timeout=10)
+        after_head = after_out.strip() if rc_after == 0 else ""
+        clear_git_status_cache()
+        updated = False
+        if rc == 0:
+          clear_recovered_git_ref_error()
+          updated = bool(before_head and after_head and before_head != after_head)
+          if updated:
+            write_git_pull_time()
+        jobs.finish(
+          job,
+          ok=rc == 0,
+          result=jobs.result_from_log(
+            job,
+            rc,
+            summary_key="git_result_reset_done",
+            summary_vars={"mode": mode, "target": target},
+            updated=updated,
+          ),
+        )
+        return
+
       if not await _repair_git_job(job, repo_dir):
         return
       jobs.progress(job, message=f"git reset --{mode} {target}", current=1, total=1)
@@ -938,6 +975,33 @@ async def _dispatch_sync(request: web.Request, body: Dict[str, Any]) -> web.Resp
       target = (body.get("target") or "HEAD").strip()
       if mode not in ("hard", "soft", "mixed"):
         return web.json_response({"ok": False, "error": "bad mode"}, status=400)
+      if target in ("@{u}", "@{upstream}"):
+        rc_config, out_config, _target_head = await run_locked_thread(prepare_git_pull, REPO_DIR)
+        clear_git_status_cache()
+        if rc_config != 0:
+          return web.json_response({"ok": False, "rc": rc_config, "out": out_config})
+        rc_before, before_out = run(["git", "rev-parse", "HEAD"], cwd=REPO_DIR)
+        before_head = before_out.strip() if rc_before == 0 else ""
+        rc, out = run(["git", "reset", f"--{mode}", target], cwd=REPO_DIR)
+        rc_after, after_out = run(["git", "rev-parse", "HEAD"], cwd=REPO_DIR)
+        after_head = after_out.strip() if rc_after == 0 else ""
+        clear_git_status_cache()
+        updated = False
+        if rc == 0:
+          clear_recovered_git_ref_error()
+          updated = bool(before_head and after_head and before_head != after_head)
+          if updated:
+            write_git_pull_time()
+        merged_out = (out_config + "\n" + out).strip()
+        return web.json_response({
+          "ok": rc == 0,
+          "rc": rc,
+          "out": merged_out,
+          "summary_key": "git_result_reset_done",
+          "summary_vars": {"mode": mode, "target": target},
+          "updated": updated,
+          "empty_output": not merged_out,
+        })
       rc_config, out_config = await run_locked_thread(repair_git_config, REPO_DIR)
       clear_git_status_cache()
       if rc_config != 0:

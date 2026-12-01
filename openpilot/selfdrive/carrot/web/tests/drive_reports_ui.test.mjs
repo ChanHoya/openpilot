@@ -116,11 +116,7 @@ function createHarness() {
     "modalPageTitle",
     "modalTimeRange",
     "modalBody",
-    "modalPageIndicator",
-    "btnModalPrev",
-    "btnModalNext",
     "btnModalClose",
-    "btnModalDone",
     "btnRefreshReports",
   ];
   for (const id of ids) byId.set(id, makeNode("div", { id }));
@@ -131,11 +127,6 @@ function createHarness() {
     t.dataset.tab = String(i);
     return t;
   });
-  const dots = [0, 1, 2].map((i) => {
-    const d = makeNode("button", { class: "modal-dot" });
-    d.dataset.dot = String(i);
-    return d;
-  });
 
   const docListeners = new Map();
   const document = {
@@ -144,7 +135,6 @@ function createHarness() {
     getElementById(id) { return byId.get(id) || makeNode("div", { id }); },
     querySelectorAll(sel) {
       if (sel === ".modal-tab") return tabs;
-      if (sel === ".modal-dot") return dots;
       return [];
     },
     createElement(tag) { return makeNode(tag); },
@@ -169,7 +159,7 @@ function createHarness() {
     Boolean,
   });
   vm.runInContext(scriptMatch[1], ctx);
-  return { ctx, byId, tabs, dots, document };
+  return { ctx, byId, tabs, document };
 }
 
 test("grade tone and color mapping distinguish Grade A/S (green), B (yellow), and C (red)", () => {
@@ -272,27 +262,32 @@ test("clicking report card opens 3-tab detail modal while delete button stays is
   cards[0].dispatchEvent({ type: "click", target: cards[0] });
   assert.equal(byId.get("reportModalBackdrop").hidden, false);
   assert.equal(byId.get("modalPageTitle").textContent, "1. 자동주행 vs 수동 제어 비율");
-  assert.equal(byId.get("modalPageIndicator").textContent, "1 / 3");
   assert.equal(byId.get("modalScoreValue").textContent, "63");
   assert.equal(byId.get("modalScoreGrade").textContent, "Grade C");
   assert.equal(byId.get("modalScoreGrade").style.color, "#ef4444");
   assert.match(byId.get("modalBody").textContent, /19분 15초 \(83회\)/);
 
-  // Switch to Tab 1 (speed & smoothness).
+  // Switch to Tab 1 (speed & smoothness) via left-rail tab.
   tabs[1].dispatchEvent({ type: "click" });
   assert.equal(byId.get("modalPageTitle").textContent, "2. 주행 속도 및 승차감 품질");
-  assert.equal(byId.get("modalPageIndicator").textContent, "2 / 3");
   assert.match(byId.get("modalBody").textContent, /자동주행 급정거 4회/);
   assert.match(byId.get("modalBody").textContent, /종방향 저크 RMS 0\.42/);
 
-  // Switch to Tab 2 (hard brakes & storage).
-  byId.get("btnModalNext").dispatchEvent({ type: "click" });
+  // Switch to Tab 2 (hard brakes & storage) via left-rail tab.
+  tabs[2].dispatchEvent({ type: "click" });
   assert.equal(byId.get("modalPageTitle").textContent, "3. 급정거 분석 · 로컬 저장");
-  assert.equal(byId.get("modalPageIndicator").textContent, "3 / 3");
   assert.match(byId.get("modalBody").textContent, /-3\.21 m\/s²/);
   assert.match(byId.get("modalBody").textContent, /\/data\/drive_reports\/20261201_080000\.json/);
 
-  // Close modal.
-  byId.get("btnModalDone").dispatchEvent({ type: "click" });
+  // Close modal via top-right close button.
+  byId.get("btnModalClose").dispatchEvent({ type: "click" });
   assert.equal(byId.get("reportModalBackdrop").hidden, true);
+});
+
+test("modal uses top-anchored fixed-height layout without footer navigation buttons", () => {
+  assert.ok(!html.includes("btnModalPrev"));
+  assert.ok(!html.includes("btnModalNext"));
+  assert.ok(!html.includes("btnModalDone"));
+  assert.match(html, /align-items:\s*flex-start;/);
+  assert.ok(html.includes("height: min(calc(100dvh - 40px), 680px);"));
 });

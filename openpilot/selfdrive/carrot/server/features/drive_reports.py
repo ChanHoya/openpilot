@@ -26,8 +26,15 @@ def _store_for(request_or_app) -> DriveReportStore:
 async def page_drive_reports(request: web.Request) -> web.Response:
   page_path = os.path.join(WEB_DIR, "drive_reports.html")
   if not os.path.isfile(page_path):
-    return web.Response(status=404, text="drive_reports.html not found")
-  return web.FileResponse(page_path)
+    return web.Response(status=404, text="drive_reports.html not found", headers={"Cache-Control": "no-store"})
+  return web.FileResponse(
+    page_path,
+    headers={
+      "Cache-Control": "no-cache, no-store, must-revalidate",
+      "Pragma": "no-cache",
+      "Expires": "0",
+    },
+  )
 
 
 async def api_list_drive_reports(request: web.Request) -> web.Response:
@@ -37,7 +44,7 @@ async def api_list_drive_reports(request: web.Request) -> web.Response:
   except Exception:
     limit = 50
   reports = await asyncio.to_thread(store.list_reports, limit=limit, include_full=True)
-  return web.json_response({"ok": True, "reports": reports})
+  return web.json_response({"ok": True, "reports": reports}, headers={"Cache-Control": "no-store"})
 
 
 async def api_get_drive_report(request: web.Request) -> web.Response:
@@ -45,8 +52,8 @@ async def api_get_drive_report(request: web.Request) -> web.Response:
   report_id = request.match_info.get("report_id", "")
   report = await asyncio.to_thread(store.get_report, report_id)
   if report is None:
-    return web.json_response({"ok": False, "error": "report not found"}, status=404)
-  return web.json_response({"ok": True, "report": report})
+    return web.json_response({"ok": False, "error": "report not found"}, status=404, headers={"Cache-Control": "no-store"})
+  return web.json_response({"ok": True, "report": report}, headers={"Cache-Control": "no-store"})
 
 
 async def api_delete_drive_report(request: web.Request) -> web.Response:

@@ -43,6 +43,7 @@ def test_drive_reports_endpoints_without_kakao(tmp_path):
     async with TestClient(TestServer(app)) as client:
       resp = await client.get("/drive-reports")
       assert resp.status == 200
+      assert resp.headers["Cache-Control"] == "no-cache, no-store, must-revalidate"
       body = await resp.text()
       assert "주행 품질 리포트" in body
       assert "카카오" not in body
@@ -61,6 +62,7 @@ def test_drive_reports_endpoints_without_kakao(tmp_path):
 
       resp = await client.get("/api/drive-reports")
       assert resp.status == 200
+      assert resp.headers["Cache-Control"] == "no-store"
       payload = await resp.json()
       assert payload["ok"] is True
       assert "kakao" not in payload
@@ -69,6 +71,7 @@ def test_drive_reports_endpoints_without_kakao(tmp_path):
 
       resp = await client.get(f"/api/drive-reports/{saved['report_id']}")
       assert resp.status == 200
+      assert resp.headers["Cache-Control"] == "no-store"
 
       resp = await client.get("/api/kakao/config")
       assert resp.status == 404
@@ -77,5 +80,6 @@ def test_drive_reports_endpoints_without_kakao(tmp_path):
       assert resp.status == 200
       resp = await client.get(f"/api/drive-reports/{saved['report_id']}")
       assert resp.status == 404
+      assert resp.headers["Cache-Control"] == "no-store"
 
   asyncio.run(_run())

@@ -249,28 +249,27 @@ def test_short_press_blips_do_not_stretch_recovery(monkeypatch):
   assert controller.repeated_override_count == 1
 
 
-def test_proportional_yield_preserves_light_hands_and_yields_on_manual_turn(monkeypatch):
+def test_resting_hands_keep_full_lane_keeping_authority(monkeypatch):
   controller, cs, cc, _ = setup_controller(monkeypatch)
   controller.lkas_max_torque = 250
   cs.out.steeringPressed = False
-  cs.out.steeringTorque = 80  # 0.32 ratio <= 0.35: keep full authority for lane-keeping
+  cs.out.steeringTorque = 80  # 0.32 ratio: keep full authority for lane-keeping
   for _ in range(30):
     output, _ = step(controller, cs, cc)
   assert output.torqueOutputCan == pytest.approx(250.0)
 
-  # Rising driver force before steeringPressed flips: proportional pre-yield lowers authority
-  cs.out.steeringTorque = 200  # 0.80 ratio
+  # Moderate hands-on-wheel tracking (0.58 ratio) without steeringPressed retains full authority
+  cs.out.steeringTorque = 145
   for _ in range(30):
     output, _ = step(controller, cs, cc)
-  assert 35.0 <= output.torqueOutputCan < 120.0
+  assert output.torqueOutputCan == pytest.approx(250.0)
 
-  # Blinker lowers yield threshold earlier (0.25) so lane-change initiation yields effortlessly
-  controller.lkas_max_torque = 250
+  # Even with blinker active, light/moderate non-pressed hand torque keeps full authority
   cs.out.leftBlinker = True
   cs.out.steeringTorque = 130  # 0.52 ratio
   for _ in range(30):
     output, _ = step(controller, cs, cc)
-  assert output.torqueOutputCan < 175.0
+  assert output.torqueOutputCan == pytest.approx(250.0)
 
 
 def test_active_turn_override_yields_deeply_and_holds_against_snapback(monkeypatch):
@@ -291,15 +290,23 @@ def test_active_turn_override_yields_deeply_and_holds_against_snapback(monkeypat
     output, _ = step(controller, cs, cc)
   assert output.torqueOutputCan == pytest.approx(0.0)
 
-  # Releasing pressed while driver still holds 0.50 threshold torque (~125) must not snap back
+  # Releasing pressed while driver still holds high torque (0.70 >= 0.60) unblocks deep cap
+  # cleanly to rejoin SteeringHandover (~25-35) without snapping back toward full authority
   cs.out.steeringPressed = False
-  cs.out.steeringTorque = -125
+  cs.out.steeringTorque = -175
   for _ in range(50):
     output, _ = step(controller, cs, cc)
-  assert output.torqueOutputCan <= 25.0
+  assert 25.0 <= output.torqueOutputCan <= 35.0
+
+  # Once driver torque drops below 0.60 with steeringPressed False (resting hand at 0.50),
+  # recovery is not stalled at <= 5 or <= 25 and climbs above 100 within ~80 ticks (0.8s)
+  cs.out.rightBlinker = False
+  cs.out.steeringTorque = -125
+  for _ in range(80):
+    output, _ = step(controller, cs, cc)
+  assert output.torqueOutputCan > 100.0
 
   # Once driver completely releases wheel, authority recovers cleanly toward full cap
-  cs.out.rightBlinker = False
   cs.out.steeringTorque = 0
   for _ in range(250):
     output, _ = step(controller, cs, cc)

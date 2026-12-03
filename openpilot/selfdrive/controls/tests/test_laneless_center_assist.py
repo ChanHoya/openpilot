@@ -194,3 +194,47 @@ def test_modeld_get_action_integration():
   # desiredCurvature must be positive to steer right toward center
   assert action_adj_0.desiredCurvature == pytest.approx(0.0)
   assert action_adj_10.desiredCurvature > 0.0
+
+
+def test_normal_drift_within_28cm_keeps_gentle_baseline():
+  v_ego = 20.0
+  lines, probs = _make_lane_lines(y_center=0.25)
+  res = compute_laneless_center_assist(
+    0.0, v_ego, 10.0,
+    lane_lines=lines, lane_line_probs=probs,
+  )
+  lookahead = 20.0 * 1.1
+  speed_damping = float(np.interp(v_ego * 3.6, [40.0, 80.0, 120.0], [1.0, 0.85, 0.65]))
+  expected = (2.0 * (0.25 - 0.12) / (lookahead ** 2)) * 0.10 * speed_damping
+  assert 0.0 < abs(res) * (v_ego ** 2) <= 0.08
+  assert res == pytest.approx(expected)
+
+
+def test_large_off_center_drift_progressively_boosts_within_safe_cap():
+  for v_ego in (15.5, 20.8):
+    curvs = {}
+    for offset in (0.25, 0.45, 0.70):
+      lines, probs = _make_lane_lines(y_center=-offset)
+      curvs[offset] = compute_laneless_center_assist(
+        0.0, v_ego, 10.0,
+        lane_lines=lines, lane_line_probs=probs,
+      )
+    assert abs(curvs[0.45]) > abs(curvs[0.25]) * 2.0
+    assert abs(curvs[0.70]) > abs(curvs[0.45])
+    assert abs(curvs[0.70]) * (v_ego ** 2) <= 0.225
+
+    lines_big, probs_big = _make_lane_lines(y_center=-0.70)
+    assert compute_laneless_center_assist(
+      0.0, v_ego, 10.0,
+      lane_lines=lines_big, lane_line_probs=probs_big,
+      desire=int(log.Desire.laneChangeRight),
+    ) == pytest.approx(0.0)
+    assert compute_laneless_center_assist(
+      0.0, v_ego, 10.0,
+      lane_lines=lines_big, lane_line_probs=probs_big,
+      lane_change_prob=0.25,
+    ) == pytest.approx(0.0)
+    assert compute_laneless_center_assist(
+      0.0025, v_ego, 10.0,
+      lane_lines=lines_big, lane_line_probs=probs_big,
+    ) == pytest.approx(0.0025)

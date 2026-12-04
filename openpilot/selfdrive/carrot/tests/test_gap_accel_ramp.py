@@ -85,10 +85,17 @@ def test_gap_accel_ramp_preserves_standstill_takeoff_and_resets_on_gas_or_diseng
   sm = _FakeSM(long_active=True)
   cs = _make_cs(v_cruise=120.0)
 
-  # Below 20 kph standstill launch must stay untouched
-  for v in (0.0, 10.0, 19.5):
+  # Below 10 kph standstill launch must stay untouched; >= 10 kph activates smooth acc ramp
+  for v in (0.0, 5.0, 9.5):
     spd, src = serv._apply_gap_accel_ramp(sm, cs, 200, "road", v_ego_kph=v, now=1.0)
     assert (spd, src) == (200, "road")
+
+  spd_12, src_12 = serv._apply_gap_accel_ramp(sm, cs, 200, "road", v_ego_kph=12.0, now=1.5)
+  assert (spd_12, src_12) == (22, "acc")
+
+  # Reset before checking 60 kph activation
+  serv.gap_ramp_speed = 0.0
+  serv.gap_ramp_last_time = None
 
   # Activate at 60 kph
   spd, src = serv._apply_gap_accel_ramp(sm, cs, 200, "road", v_ego_kph=60.0, now=2.0)

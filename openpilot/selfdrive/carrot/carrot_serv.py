@@ -608,7 +608,7 @@ class CarrotServ:
       or not long_active
       or bool(getattr(CS, "gasPressed", False))
       or bool(getattr(CS, "brakePressed", False))
-      or v_ego_kph < 20.0
+      or v_ego_kph < 10.0
       or not math.isfinite(v_cruise_kph)
       or v_cruise_kph <= 0.0
       or v_cruise_kph >= 250.0

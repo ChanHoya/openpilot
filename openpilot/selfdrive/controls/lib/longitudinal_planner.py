@@ -553,11 +553,17 @@ class LongitudinalPlanner:
         output_a_target = res.a_target
         output_v_target_now = res.v_target_now
         output_j_target_now = res.j_target_now
+        lead_d = float(getattr(lead_one, 'dRel', 0.0))
+        lead_vr = float(getattr(lead_one, 'vRel', 0.0))
+        lead_v = float(getattr(lead_one, 'vLead', v_ego + lead_vr))
+        genuine_lead_depart = (
+          (lead_d >= 3.3 and lead_vr > 0.45 and lead_v > 0.8)
+          or (lead_d >= 4.5 and lead_vr > 0.30 and lead_v > 0.6)
+        )
         if (res.shaped and not res.is_urgent and self.output_should_stop and res.a_target > 0.15
             and not self.fcw and not force_slow_decel and not tesla_traffic_active
             and bool(getattr(lead_one, 'status', False))
-            and float(getattr(lead_one, 'dRel', 0.0)) >= 2.3
-            and float(getattr(lead_one, 'vRel', 0.0)) > 0.14):
+            and genuine_lead_depart):
           self.output_should_stop = False
         if (not reset_state and not cs.gasPressed and not cs.brakePressed
             and bool(getattr(lead_one, 'status', False))

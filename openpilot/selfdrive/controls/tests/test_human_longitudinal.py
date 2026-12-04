@@ -183,16 +183,16 @@ def test_anti_kickdown_at_cruising_vs_crisp_low_speed_launch():
   assert max_60 == pytest.approx(1.10)
   assert tau_60 >= 1.50
 
-  # 10 km/h launch with departing lead: preserves strong initial response
+  # 10 km/h launch with departing lead: moderated takeoff without surge
   t_launch, max_launch, tau_launch, hr_launch, start_floor = compute_accel_ramp_targets(
     10.0 / 3.6, base_max_accel=1.40, has_lead=True, d_rel=8.0, v_rel=1.6, v_lead=15.8 / 3.6,
     a_lead_filt=1.2, t_follow=1.0, comfort_brake=2.5, stop_dist=5.0,
   )
-  assert max_launch >= 1.55
-  assert t_launch >= 1.30
-  assert tau_launch <= 0.80
-  assert hr_launch >= 0.65
-  assert start_floor >= 1.0
+  assert 1.15 <= max_launch <= 1.32
+  assert 1.05 <= t_launch <= 1.30
+  assert tau_launch <= 1.0
+  assert hr_launch >= 0.50
+  assert start_floor >= 0.90
 
 
 @pytest.mark.parametrize("case", [
@@ -805,16 +805,16 @@ def test_g80_late_vision_closing_standstill_launch_and_open_catchup():
   assert outs_close[5] < -0.66
   assert outs_close[-1] <= -1.10
 
-  # 2) Standstill departure opens launch gate early right as close lead starts moving away
+  # 2) Standstill departure opens launch gate cleanly without excessive surge
   t_launch, max_launch, tau_launch, hr_launch, sf_launch = compute_accel_ramp_targets(
     1.0 / 3.6, base_max_accel=1.35, has_lead=True, d_rel=3.5, v_rel=0.8, v_lead=3.9 / 3.6,
     a_lead_filt=0.60, t_follow=1.1, comfort_brake=2.5, stop_dist=5.0,
   )
-  assert t_launch >= 1.25
-  assert max_launch >= 1.35
-  assert tau_launch <= 0.65
-  assert hr_launch >= 0.80
-  assert sf_launch >= 1.20
+  assert 1.00 <= t_launch <= 1.20
+  assert 1.05 <= max_launch <= 1.25
+  assert tau_launch <= 0.95
+  assert hr_launch >= 0.50
+  assert sf_launch >= 0.90
 
   # 3) Distant open-gap lead (90m) and mid-speed departing lead avoid sluggish ramp throttling
   t_far, _, tau_far, hr_far, sf_far = compute_accel_ramp_targets(
@@ -860,11 +860,11 @@ def test_g80_late_vision_closing_standstill_launch_and_open_catchup():
 
 
 def test_low_speed_early_departure_and_progressive_launch_jerk():
-  """Low-speed stop/crawl follows early lead pull-away promptly without an abrupt high-RPM jerk spike."""
-  # 1) Early crawl/standstill departure (v_rel=0.18, a_lead=0.25) opens ramp gently before 0.25/0.30 threshold
+  """Low-speed stop/crawl follows genuine early lead pull-away gently without reacting to radar noise."""
+  # 1) Genuine early departure (d_rel=4.5, v_rel=0.35, a_lead=0.38) opens ramp gently while idle/noise stays low
   t_early, max_early, tau_early, _, _ = compute_accel_ramp_targets(
-    1.5, base_max_accel=1.35, has_lead=True, d_rel=4.5, v_rel=0.18, v_lead=1.68,
-    a_lead_filt=0.25, t_follow=1.1, comfort_brake=2.5, stop_dist=5.0,
+    1.5, base_max_accel=1.35, has_lead=True, d_rel=4.5, v_rel=0.35, v_lead=1.85,
+    a_lead_filt=0.38, t_follow=1.1, comfort_brake=2.5, stop_dist=5.0,
   )
   t_idle, max_idle, tau_idle, _, _ = compute_accel_ramp_targets(
     1.5, base_max_accel=1.35, has_lead=True, d_rel=4.5, v_rel=0.0, v_lead=1.5,
@@ -872,47 +872,60 @@ def test_low_speed_early_departure_and_progressive_launch_jerk():
   )
   assert t_early > t_idle
   assert tau_early < tau_idle
-  assert max_early <= 1.45
+  assert max_early <= 1.30
 
-  # 2) At standstill (v_ego=0.8 m/s), early creep activates even before MPC closes deadband,
-  #    and positive launch jerk stays progressive (no sudden RPM spike).
+  # 2) At standstill/creep (v_ego=0.8 m/s): radar noise/tiny nudge does NOT trigger early creep,
+  #    whereas genuine pull-away supplies gentle progressive creep without a high-RPM spike.
+  sh_noise = HumanLongitudinalShaper(dt=0.05)
+  _step_shaper(sh_noise, a_mpc=-0.10, v_ego=0.0, a_ego=0.0, lead_status=True, d_rel=3.3, v_rel=0.0, v_lead=0.0, a_lead=0.0, should_stop=True)
+  r_noise = _step_shaper(sh_noise, a_mpc=-0.05, v_ego=0.0, a_ego=0.0, lead_status=True, d_rel=3.3, v_rel=0.25, v_lead=0.30, a_lead=0.20, should_stop=True)
+  assert r_noise.a_target <= 0.0
+
   sh = HumanLongitudinalShaper(dt=0.05)
   _step_shaper(sh, a_mpc=0.0, v_ego=0.8, a_ego=0.0, lead_status=True, d_rel=3.8, v_rel=0.0, v_lead=0.8, a_lead=0.0)
-  r0 = _step_shaper(sh, a_mpc=0.05, v_ego=0.8, a_ego=0.0, lead_status=True, d_rel=3.9, v_rel=0.20, v_lead=1.0, a_lead=0.28)
-  assert r0.a_target > 0.05
+  r_tick1 = _step_shaper(sh, a_mpc=0.05, v_ego=0.8, a_ego=0.0, lead_status=True, d_rel=3.8, v_rel=0.50, v_lead=1.30, a_lead=0.45)
+  assert 0.03 < r_tick1.a_target <= 0.05
+  for _ in range(3):
+    r0 = _step_shaper(sh, a_mpc=0.05, v_ego=0.8, a_ego=0.0, lead_status=True, d_rel=3.8, v_rel=0.50, v_lead=1.30, a_lead=0.45)
+  assert 0.08 < r0.a_target <= 0.35
 
   sh_ramp = HumanLongitudinalShaper(dt=0.05)
   r_seed = _step_shaper(sh_ramp, a_mpc=0.05, v_ego=2.0, a_ego=0.05, lead_status=True, d_rel=6.0, v_rel=0.8, v_lead=2.8, a_lead=0.9)
   r1 = _step_shaper(sh_ramp, a_mpc=1.50, v_ego=2.1, a_ego=0.08, lead_status=True, d_rel=6.5, v_rel=1.0, v_lead=3.1, a_lead=1.1)
   step_delta = r1.a_target - r_seed.a_target
-  assert 0.03 < step_delta <= 0.08  # bounded progressive launch jerk near 1.15..1.55 m/s^3 (<= 0.0775 per 0.05s)
+  assert 0.025 < step_delta <= 0.06  # softened progressive launch jerk (~0.75..1.10 m/s^3)
 
 
 def test_standstill_early_departure_and_progressive_low_speed_launch():
-  """Early lead pull-away initiates smooth creep without abrupt initial high-RPM jerk spike."""
+  """Micro-creep bumper nudge stays held while genuine lead pull-away initiates smooth creep."""
   sh = HumanLongitudinalShaper(dt=0.05)
-  # Hold stopped behind lead at 2.7m
+  # Hold stopped behind lead at 3.1m
   for _ in range(10):
-    _step_shaper(sh, a_mpc=-0.20, v_ego=0.0, a_ego=0.0, d_rel=2.7, v_rel=0.0, v_lead=0.0, a_lead=0.0, should_stop=True)
+    _step_shaper(sh, a_mpc=-0.20, v_ego=0.0, a_ego=0.0, d_rel=3.1, v_rel=0.0, v_lead=0.0, a_lead=0.0, should_stop=True)
 
-  # Lead begins creeping forward (v_rel=0.22 m/s, a_lead=0.35 m/s^2) while MPC still hasn't requested positive accel
+  # Close half-meter radar noise / bumper nudge (d=3.3m, v_rel=0.25, v_lead=0.30) must NOT release brake
+  for _ in range(6):
+    r_nudge = _step_shaper(sh, a_mpc=-0.05, v_ego=0.0, a_ego=0.0, d_rel=3.3, v_rel=0.25, v_lead=0.30, a_lead=0.20, should_stop=True)
+    assert r_nudge.a_target <= 0.0
+
+  # Lead genuinely pulls away (d_rel=3.5m, v_rel=0.55 m/s, v_lead=0.90 m/s, a_lead=0.50 m/s^2)
   creep_outs = []
   for _ in range(6):
-    r = _step_shaper(sh, a_mpc=0.0, v_ego=0.1, a_ego=0.0, d_rel=2.85, v_rel=0.22, v_lead=0.32, a_lead=0.35, should_stop=False)
+    r = _step_shaper(sh, a_mpc=0.0, v_ego=0.1, a_ego=0.0, d_rel=3.5, v_rel=0.55, v_lead=0.90, a_lead=0.50, should_stop=False)
     creep_outs.append(r.a_target)
-  assert creep_outs[-1] > 0.15
+  assert 0.16 <= creep_outs[-1] <= 0.35
   pos_pairs = [(a, b) for a, b in zip(creep_outs, creep_outs[1:]) if a >= 0.0]
-  assert pos_pairs and max(b - a for a, b in pos_pairs) <= 1.60 * 0.05 + 1e-4
+  assert pos_pairs and max(b - a for a, b in pos_pairs) <= 1.20 * 0.05 + 1e-4
 
-  # Strong low-speed acceleration demand at 5 km/h starts with progressive jerk (<= 1.55 m/s^3 at a~0)
+  # Strong low-speed acceleration demand at 5 km/h starts with softened progressive jerk (<= 1.25 m/s^3)
   sh_prog = HumanLongitudinalShaper(dt=0.05)
   r_seed = _step_shaper(sh_prog, a_mpc=0.0, v_ego=1.4, a_ego=0.0, d_rel=6.0, v_rel=0.8, v_lead=2.2, a_lead=0.8)
   r_first = _step_shaper(sh_prog, a_mpc=1.50, v_ego=1.4, a_ego=0.05, d_rel=6.5, v_rel=1.0, v_lead=2.4, a_lead=0.9)
-  assert 0.03 < (r_first.a_target - r_seed.a_target) <= 1.55 * 0.05 + 1e-4
+  assert 0.025 < (r_first.a_target - r_seed.a_target) <= 1.25 * 0.05 + 1e-4
 
 
 def test_should_stop_does_not_block_standstill_early_creep():
-  """True standstill lead pull-away unlocks early_creep even while upstream MPC holds should_stop=True."""
+  """True standstill lead pull-away unlocks gentle early_creep even while upstream MPC holds should_stop=True."""
   sh = HumanLongitudinalShaper(dt=0.05)
   for _ in range(10):
     _step_shaper(sh, a_mpc=-0.20, v_ego=0.0, a_ego=0.0, d_rel=2.8, v_rel=0.0, v_lead=0.0, a_lead=0.0, should_stop=True)
@@ -924,16 +937,16 @@ def test_should_stop_does_not_block_standstill_early_creep():
       a_mpc=-0.04,
       v_ego=0.0,
       a_ego=0.0,
-      d_rel=3.3 + 0.03 * i,
-      v_rel=0.45,
-      v_lead=0.45,
+      d_rel=3.5 + 0.04 * i,
+      v_rel=0.55,
+      v_lead=0.95,
       a_lead=0.60,
       should_stop=True,
     )
     outs.append(r)
   assert outs[-1].shaped
   assert not outs[-1].is_urgent
-  assert outs[-1].a_target > 0.25
+  assert 0.16 < outs[-1].a_target <= 0.35
 
 
 def test_high_speed_far_lead_early_decel_and_gating():
@@ -1021,20 +1034,20 @@ def test_standstill_danger_margin_does_not_block_departing_lead_creep():
   assert r_hold.is_urgent
   assert r_hold.a_target <= 0.0
 
-  # Lead begins pulling away safely despite margin < 2.5 -> early_creep unlocks smoothly
+  # Lead begins pulling away genuinely despite margin < 2.5 -> early_creep unlocks smoothly
   outs = []
   for i in range(8):
     r = sh.shape(
       a_mpc=0.0, v_target_mpc=0.0, j_target_mpc=0.0,
       v_ego=0.0, a_ego=0.0, pitch=0.0, action_t=0.25,
-      lead_status=True, d_rel=3.4 + 0.04 * i, v_rel=0.45, v_lead=0.45, a_lead=0.60,
+      lead_status=True, d_rel=3.5 + 0.04 * i, v_rel=0.55, v_lead=0.95, a_lead=0.60,
       t_follow=1.0, comfort_brake=2.5, stop_dist=5.0, should_stop=True, fcw=False,
       reset_state=False, mpc_mode="acc", predicted_danger_margin=-0.35 + 0.04 * i,
     )
     outs.append(r)
   assert outs[-1].shaped
   assert not outs[-1].is_urgent
-  assert outs[-1].a_target > 0.25
+  assert 0.16 < outs[-1].a_target <= 0.35
 
 
 def test_open_gap_departure_followup_and_strict_gating():
@@ -1050,7 +1063,7 @@ def test_open_gap_departure_followup_and_strict_gating():
       reset_state=False, mpc_mode="acc", v_cruise=65.0 / 3.6, max_accel=1.40,
     )
   assert r_boost.shaped
-  assert 1.15 < r_boost.a_target <= 1.40
+  assert 1.02 < r_boost.a_target <= 1.15
 
   # Negative cases: slow vr, braking lead, tight gap, high speed, near v_cruise, blinker active
   def _check_unboosted(**overrides):
@@ -1129,7 +1142,7 @@ def test_midpoint_launch_boost_and_non_urgent_closing_bounds():
       reset_state=False, mpc_mode="acc", v_cruise=60.0 / 3.6, max_accel=1.60,
     )
     acc_outs.append(r.a_target)
-  assert 1.10 <= max(acc_outs) <= 1.35
+  assert 1.02 <= max(acc_outs) <= 1.15
 
   # 2) Non-urgent 50 km/h moderate closing pre-decel stays bounded >= -1.75 m/s^2.
   sh_dec = HumanLongitudinalShaper(dt=0.05)
@@ -1205,6 +1218,35 @@ def test_low_speed_crawl_surge_damped_without_hurting_standstill_takeoff():
     )
     outs.append(r.a_target)
   assert max(outs) <= 0.85
+
+  # 3..12 km/h close slow-crawl surge (v_ego=7 km/h, d_rel=6.5m) is damped while open-gap takeoff stays brisk
+  sh_low = HumanLongitudinalShaper(dt=0.05)
+  _step_shaper(sh_low, a_mpc=0.10, v_ego=7.0 / 3.6, a_ego=0.10, d_rel=6.5, v_rel=0.28, v_lead=8.0 / 3.6, a_lead=0.15)
+  low_outs = []
+  for _ in range(15):
+    sh_low.update_lead_filter(True, 0.25, 0)
+    r = sh_low.shape(
+      a_mpc=1.10, v_target_mpc=7.8 / 3.6, j_target_mpc=0.0,
+      v_ego=7.0 / 3.6, a_ego=0.20, pitch=0.0, action_t=0.25,
+      lead_status=True, d_rel=6.5, v_rel=0.28, v_lead=8.0 / 3.6, a_lead=0.25,
+      t_follow=1.1, comfort_brake=2.5, stop_dist=4.8, should_stop=False, fcw=False,
+      reset_state=False, mpc_mode="acc", v_cruise=120.0 / 3.6, max_accel=1.60,
+    )
+    low_outs.append(r.a_target)
+  assert max(low_outs) <= 0.65
+
+  sh_brisk = HumanLongitudinalShaper(dt=0.05)
+  _step_shaper(sh_brisk, a_mpc=0.25, v_ego=8.0 / 3.6, a_ego=0.25, d_rel=18.0, v_rel=1.5, v_lead=13.4 / 3.6, a_lead=0.5)
+  for _ in range(12):
+    sh_brisk.update_lead_filter(True, 0.5, 0)
+    r_b = sh_brisk.shape(
+      a_mpc=1.05, v_target_mpc=9.0 / 3.6, j_target_mpc=0.0,
+      v_ego=8.0 / 3.6, a_ego=0.45, pitch=0.0, action_t=0.25,
+      lead_status=True, d_rel=18.5, v_rel=1.5, v_lead=13.4 / 3.6, a_lead=0.5,
+      t_follow=1.1, comfort_brake=2.5, stop_dist=4.8, should_stop=False, fcw=False,
+      reset_state=False, mpc_mode="acc", v_cruise=60.0 / 3.6, max_accel=1.30,
+    )
+  assert r_b.a_target >= 0.90
 
 
 

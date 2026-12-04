@@ -219,9 +219,9 @@ def test_large_off_center_drift_progressively_boosts_within_safe_cap():
         0.0, v_ego, 10.0,
         lane_lines=lines, lane_line_probs=probs,
       )
-    assert abs(curvs[0.45]) > abs(curvs[0.25]) * 2.0
+    assert abs(curvs[0.45]) > abs(curvs[0.25]) * 1.5
     assert abs(curvs[0.70]) > abs(curvs[0.45])
-    assert abs(curvs[0.70]) * (v_ego ** 2) <= 0.225
+    assert abs(curvs[0.70]) * (v_ego ** 2) <= 0.145
 
     lines_big, probs_big = _make_lane_lines(y_center=-0.70)
     assert compute_laneless_center_assist(
@@ -238,3 +238,24 @@ def test_large_off_center_drift_progressively_boosts_within_safe_cap():
       0.0025, v_ego, 10.0,
       lane_lines=lines_big, lane_line_probs=probs_big,
     ) == pytest.approx(0.0025)
+
+
+def test_single_lane_or_narrow_width_reacquisition_stays_gentle():
+  """Single-lane or narrow/unstable width during laneless reacquisition never triggers drift_boost."""
+  v_ego = 18.0
+  # 1) Single-lane reacquisition (left=0.56, right=0.16) at large offset y_center=-0.55
+  lines_single, _ = _make_lane_lines(y_center=-0.55, width=3.2)
+  probs_single = np.array([0.1, 0.56, 0.16, 0.1], dtype=float)
+  res_single = compute_laneless_center_assist(
+    0.0, v_ego, 10.0,
+    lane_lines=lines_single, lane_line_probs=probs_single,
+  )
+  assert abs(res_single) * (v_ego ** 2) <= 0.08 + 1e-6
+
+  # 2) Narrow/unstable width (width=2.49m) even if both probs look >= 0.55
+  lines_narrow, probs_both = _make_lane_lines(y_center=-0.55, width=2.49)
+  res_narrow = compute_laneless_center_assist(
+    0.0, v_ego, 10.0,
+    lane_lines=lines_narrow, lane_line_probs=probs_both,
+  )
+  assert abs(res_narrow) * (v_ego ** 2) <= 0.08 + 1e-6

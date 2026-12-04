@@ -115,7 +115,8 @@ class SteeringHandover:
 
     # Mode 3 selects capture before the offer; never add both increments.
     if self.state in ("capture", "recover"):
-      renewed = pressed or raw > (max(0.8, self.capture_effort + 0.15) if self.state == "capture" else 0.8)
+      thresh = max(0.8, self.capture_effort + 0.15) if self.state == "capture" else 0.8
+      renewed = pressed or (raw > thresh and magnitude > thresh and self.effort > 0.72)
       if renewed:
         self.state = "blocked"
       elif self.state == "capture":
@@ -180,7 +181,7 @@ class SteeringHandover:
       if self.release >= 0.2 and self.cap == minimum:
         self.state = "returning"
     elif self.state == "returning":
-      if pressed or raw > 0.8:
+      if pressed or (raw > 0.8 and magnitude > 0.8 and self.effort > 0.72):
         self.state = "blocked"
         self.cap = approach(self.cap, minimum, 2000.0 * dt)
       else:

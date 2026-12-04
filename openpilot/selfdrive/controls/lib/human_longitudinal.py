@@ -267,19 +267,19 @@ def compute_accel_ramp_targets(
   )
   d_headroom = d_safe - desired_dist
   early_depart_w = 0.0
-  if v_ego_kph < 22.0 and d_safe > 2.2 and (v_lead_safe * CV.MS_TO_KPH > 1.2 or a_lead_safe > 0.18):
+  if v_ego_kph < 22.0 and d_safe > 3.2 and (v_lead_safe * CV.MS_TO_KPH > 2.8 or a_lead_safe > 0.30):
     early_depart_w = float(np.clip(
       max(
-        np.interp(v_rel_safe, [0.10, 0.32], [0.0, 1.0]),
-        np.interp(a_lead_safe, [0.16, 0.48], [0.0, 1.0]),
+        np.interp(v_rel_safe, [0.25, 0.65], [0.0, 1.0]),
+        np.interp(a_lead_safe, [0.28, 0.65], [0.0, 1.0]),
       ),
       0.0,
       1.0,
     ))
   lead_departing = bool(v_rel_safe > 0.25 or a_lead_safe > 0.30)
 
-  low_speed_cap = float(np.interp(v_ego_kph, [0.0, 15.0, 35.0, 50.0], [1.05, 1.38, 1.48, base_max]))
-  depart_catchup_cap = float(np.interp(v_ego_kph, [0.0, 8.0, 15.0, 25.0, 38.0], [1.50, 1.56, 1.58, 1.38, base_max]))
+  low_speed_cap = float(np.interp(v_ego_kph, [0.0, 15.0, 35.0, 50.0], [0.95, 1.18, 1.28, base_max]))
+  depart_catchup_cap = float(np.interp(v_ego_kph, [0.0, 8.0, 15.0, 25.0, 38.0], [1.12, 1.22, 1.28, 1.20, base_max]))
   depart_gate = float(np.clip(
     max(
       np.interp(d_safe, [2.2, 6.0], [0.0, 1.0]),
@@ -292,11 +292,11 @@ def compute_accel_ramp_targets(
   if lead_departing or early_depart_w > 0.0:
     depart_w = 1.0 if lead_departing else early_depart_w
     # Restrict responsive launch boost to <25~38 km/h so mid/high-speed cruising avoids kickdown surges.
-    depart_cap = float(np.interp(depart_gate, [0.0, 1.0], [1.32, depart_catchup_cap]))
+    depart_cap = float(np.interp(depart_gate, [0.0, 1.0], [1.05, depart_catchup_cap]))
     cruise_fade = float(np.clip(np.interp(v_ego_kph, [25.0, 38.0], [1.0, 0.0]), 0.0, 1.0)) * depart_w
-    depart_boost = base_max + cruise_fade * max(0.0, depart_cap - base_max)
-    allowed_max_accel = max(base_max, depart_boost)
-    raw_target = min(allowed_max_accel, max(low_speed_cap, depart_boost))
+    low_depart_cap = min(base_max, depart_cap)
+    allowed_max_accel = base_max * (1.0 - cruise_fade) + low_depart_cap * cruise_fade
+    raw_target = min(allowed_max_accel, max(low_speed_cap, low_depart_cap))
   else:
     allowed_max_accel = base_max
     raw_target = min(base_max, low_speed_cap)
@@ -327,10 +327,10 @@ def compute_accel_ramp_targets(
     target_a *= closing_feather
 
   if v_ego_kph < 30.0 and lead_departing and depart_gate > 0.08:
-    tau, headroom = 0.60, 0.85
+    tau, headroom = 0.90, 0.55
   elif v_ego_kph < 22.0 and early_depart_w > 0.15 and depart_gate > 0.05:
-    tau = float(1.55 - 0.80 * early_depart_w)
-    headroom = float(0.35 + 0.45 * early_depart_w)
+    tau = float(1.55 - 0.55 * early_depart_w)
+    headroom = float(0.35 + 0.25 * early_depart_w)
   elif d_headroom > 28.0:
     free_w = float(np.clip(np.interp(d_headroom, [28.0, 48.0], [0.0, 1.0]), 0.0, 1.0))
     tau = float(1.55 * (1.0 - free_w) + 0.90 * free_w)
@@ -341,9 +341,9 @@ def compute_accel_ramp_targets(
     tau, headroom = 1.55, 0.35
 
   if lead_departing and v_ego_kph < 30.0 and depart_gate > 0.08:
-    floor_cap = 1.25
+    floor_cap = 0.95
   elif v_ego_kph < 22.0 and early_depart_w > 0.15 and depart_gate > 0.05:
-    floor_cap = 0.85 + 0.30 * early_depart_w
+    floor_cap = 0.75 + 0.20 * early_depart_w
   elif (lead_departing and (v_rel_safe > 0.45 or a_lead_safe > 0.45)) or d_headroom > 28.0:
     floor_cap = 1.15
   else:
@@ -567,9 +567,12 @@ class HumanLongitudinalShaper:
         a_kin_eff = a_kin_close
 
       close_lead = (d_safe < max(28.0, v_safe * 1.25)) or (phys_margin < 0.0)
+      genuine_lead_depart = bool(
+        (d_safe >= 3.3 and v_rel_safe > 0.45 and v_lead_safe > 0.8)
+        or (d_safe >= 4.5 and v_rel_safe > 0.30 and v_lead_safe > 0.6)
+      )
       lead_moving_away_from_stop = bool(
-        v_safe < 2.2 and d_safe >= 2.3 and a_mpc >= -0.10
-        and v_rel_safe > 0.10 and (v_rel_safe > 0.14 or a_lead_f > 0.22)
+        v_safe < 2.2 and a_mpc >= -0.10 and genuine_lead_depart
       )
       stop_hold_urgent = bool(should_stop and not lead_moving_away_from_stop)
       danger_urgent = bool(danger_ok and not lead_moving_away_from_stop)
@@ -606,6 +609,9 @@ class HumanLongitudinalShaper:
       d_gap = 100.0
       a_kin_eff = 0.0
       danger_ok = False
+      stop_hold_urgent = bool(should_stop)
+      danger_urgent = False
+      stopping_lead = False
       self.lead_age = 0.0
       self._prev_d_rel = 1e3
       hard_emergency = bool(fcw or should_stop or a_mpc < -2.4)
@@ -632,13 +638,16 @@ class HumanLongitudinalShaper:
         target = eff_cap
         shaped = True
 
-    # 1a) Congested crawl (12.5..32 km/h) surge damper: prevent rapid speed-up/slow-down
+    # 1a) Congested crawl (3.0..32 km/h) surge damper: prevent rapid speed-up/slow-down
     # oscillation when already moving in close slow traffic, while keeping standstill launch crisp.
-    brisk_standstill_takeoff = (v_kph < 14.0 and d_headroom >= 7.0 and v_rel_safe > 1.3 and a_lead_f > 0.35)
-    if (lead_status and d_safe > 0.1 and not is_urgent and target > 0.0
-        and 12.5 <= v_kph <= 32.0 and v_lead_safe < 10.5
-        and d_safe < 20.0 and d_headroom < 8.5 and not brisk_standstill_takeoff):
-      crawl_w = float(np.clip(np.interp(v_kph, [12.5, 15.5, 27.0, 32.0], [0.0, 1.0, 1.0, 0.0]), 0.0, 1.0))
+    brisk_standstill_takeoff = (v_kph < 14.0 and d_headroom >= 5.0 and v_rel_safe > 1.1 and a_lead_f > 0.30)
+    slow_crawl = (3.0 <= v_kph <= 15.5 and v_lead_safe < 4.5 and d_safe < 10.0 and d_headroom < 4.0)
+    mid_crawl = (12.5 <= v_kph <= 32.0 and v_lead_safe < 10.5 and d_safe < 20.0 and d_headroom < 8.5)
+    if (lead_status and d_safe > 0.1 and not fcw and not stop_hold_urgent and not danger_urgent and target > 0.0
+        and (slow_crawl or mid_crawl) and not brisk_standstill_takeoff):
+      w_slow = float(np.clip(np.interp(v_kph, [3.0, 5.5, 12.5, 15.5], [0.0, 1.0, 1.0, 0.0]), 0.0, 1.0)) if slow_crawl else 0.0
+      w_mid = float(np.clip(np.interp(v_kph, [12.5, 15.5, 27.0, 32.0], [0.0, 1.0, 1.0, 0.0]), 0.0, 1.0)) if mid_crawl else 0.0
+      crawl_w = max(w_slow, w_mid)
       lead_match = max(0.0, a_lead_f * 0.72 + max(0.0, v_rel_safe) * 0.28)
       gap_cap = float(np.interp(d_headroom, [-1.0, 1.0, 4.0, 7.5], [0.05, 0.35, 0.62, 0.85]))
       vr_cap = float(np.interp(v_rel_safe, [-0.2, 0.3, 1.2, 2.2], [0.05, 0.35, 0.68, 0.90]))
@@ -648,22 +657,22 @@ class HumanLongitudinalShaper:
         target = damped
         shaped = True
 
-    # 1b) Early standstill / crawl departure follow-up: when lead begins pulling away safely (>=2.3m)
-    # before MPC closes the initial deadband, supply a progressive gentle creep so takeoff is prompt
-    # without abrupt downshifts or high-RPM surges.
+    # 1b) Early standstill / crawl departure follow-up: when lead genuinely pulls away
+    # before MPC closes the initial deadband, supply a progressive gentle creep so takeoff is smooth
+    # without reacting to stationary radar noise or half-meter bumper nudges.
     if (lead_status and not fcw and not danger_urgent and not hard_emergency
-        and mpc_source != 'cruise' and v_safe < 2.2 and d_safe >= 2.3 and a_mpc >= -0.10
-        and v_rel_safe >= -0.05 and (v_rel_safe > 0.14 or a_lead_f > 0.22)):
+        and mpc_source != 'cruise' and v_safe < 2.2 and a_mpc >= -0.10
+        and genuine_lead_depart):
       creep_w = float(np.clip(
         max(
-          np.interp(v_rel_safe, [0.14, 0.70], [0.0, 1.0]),
-          np.interp(a_lead_f, [0.22, 1.10], [0.0, 1.0]),
+          np.interp(v_rel_safe, [0.30, 0.95], [0.0, 1.0]),
+          np.interp(a_lead_f, [0.30, 1.15], [0.0, 1.0]),
         ),
         0.0,
         1.0,
       ))
-      dist_w = float(np.clip(np.interp(d_safe, [2.3, 4.2], [0.50, 1.0]), 0.0, 1.0))
-      early_creep = float(np.interp(creep_w * dist_w, [0.0, 1.0], [0.20, 0.54]))
+      dist_w = float(np.clip(np.interp(d_safe, [3.3, 5.5], [0.45, 1.0]), 0.0, 1.0))
+      early_creep = float(np.interp(creep_w * dist_w, [0.0, 1.0], [0.16, 0.32]))
       if target < early_creep:
         target = early_creep
         shaped = True
@@ -685,8 +694,8 @@ class HumanLongitudinalShaper:
       cruise_w = float(np.clip(np.interp(float(v_cruise) - v_safe, [2.2, 5.0], [0.0, 1.0]), 0.0, 1.0))
       follow_w = gap_w * vr_w * spd_w * cruise_w
       max_a_cap = float(max_accel) if (math.isfinite(max_accel) and max_accel > 0.0) else 1.6
-      follow_floor = min(max_a_cap, float(np.interp(v_kph, [5.0, 20.0, 35.0, 48.0], [1.32, 1.25, 1.15, 1.00])))
-      boost_target = min(follow_floor, a_mpc + 0.26 * follow_w)
+      follow_floor = min(max_a_cap, float(np.interp(v_kph, [5.0, 20.0, 35.0, 48.0], [1.10, 1.08, 1.00, 0.92])))
+      boost_target = min(follow_floor, a_mpc + 0.15 * follow_w)
       if target < boost_target:
         target = boost_target
         shaped = True
@@ -838,7 +847,7 @@ class HumanLongitudinalShaper:
           base_up = max(base_up, 2.40 if not lead_status else 1.80)
         elif lead_status and v_kph < 22.0 and prev_before >= 0.0:
           # Progressive launch jerk at low speed: avoid immediate high-RPM kickdown while keeping smooth pickup.
-          launch_jerk = float(np.interp(prev_before, [0.0, 0.35, 0.95], [1.05, 1.35, 1.65]))
+          launch_jerk = float(np.interp(prev_before, [0.0, 0.35, 0.95], [0.75, 1.05, 1.30]))
           low_w = float(np.clip(np.interp(v_kph, [12.0, 22.0], [1.0, 0.0]), 0.0, 1.0))
           base_up = base_up * (1.0 - low_w) + min(base_up, launch_jerk) * low_w
         elif prev_before <= 0.05 and v_kph > 25.0 and not free_accel and target < 0.50:
@@ -858,6 +867,9 @@ class HumanLongitudinalShaper:
           shaped = True
       elif target > prev_before:
         urg_up = 1.4 if (stop_flared and not hard_emergency) else (2.4 if prev_before < a_coast - 0.10 else 1.5)
+        if stopping_lead and target > 0.0 and prev_before >= 0.0 and v_kph < 15.0:
+          crawl_up = float(np.interp(prev_before, [0.0, 0.35, 0.95], [0.75, 1.05, 1.30]))
+          urg_up = min(urg_up, crawl_up)
         new_t = min(target, prev_before + urg_up * self.dt)
         if new_t != target:
           target = new_t

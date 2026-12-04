@@ -282,4 +282,19 @@ def test_confirmed_recovery_yields_to_force_before_pressed_flag():
   trace.run(100)
   trace.run(30, driver=0, pressed=False)
   before = trace.controller.cap
-  assert trace.step(driver=220, pressed=False) == pytest.approx(before - 20)
+  # Brief 1-3 tick non-pressed torque blip must not crash recover into blocked
+  for _ in range(2):
+    blip = trace.step(driver=220, pressed=False)
+    assert blip >= before - 1.0
+  assert trace.controller.state == "recover"
+  # Sustained non-pressed driver force (effort > 0.72) yields before pressed flag flips
+  caps = [trace.step(driver=220, pressed=False) for _ in range(25)]
+  assert trace.controller.state == "blocked"
+  assert any(b - a <= -19.999 for a, b in pairwise(caps))
+  # pressed=True still blocks and yields immediately on tick 1
+  trace2 = Trace(2)
+  trace2.run(100)
+  trace2.run(30, driver=0, pressed=False)
+  b2 = trace2.controller.cap
+  assert trace2.step(driver=220, pressed=True) == pytest.approx(b2 - 20)
+  assert trace2.controller.state == "blocked"

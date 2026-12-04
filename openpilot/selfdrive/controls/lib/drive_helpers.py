@@ -493,16 +493,31 @@ def compute_laneless_center_assist(base_curvature: float, v_ego: float, adjust_p
   if lane_est is None:
     return base
 
-  y_center, _lane_width, lane_conf = lane_est
+  y_center, lane_width, lane_conf = lane_est
   # Deadzone: 12cm (0.12m). If drift is within 12cm of lane center, do not intervene to prevent hunting.
   deadzone = 0.12
   if abs(y_center) <= deadzone:
     return base
 
-  # Keep gentle ver-1.0 gain during normal lane tracking (|y_center| <= 0.28m),
-  # and progressively reinforce centering on large sustained drift or post-lane-change offsets.
-  drift_boost = float(np.interp(abs(y_center), [0.28, 0.45, 0.70], [1.0, 2.0, 2.8]))
-  excess_drift = math.copysign(min(abs(y_center) - deadzone, 0.65), y_center)
+  l_prob = 0.0
+  r_prob = 0.0
+  if lane_line_probs is not None and len(lane_line_probs) >= 3:
+    lp, rp = float(lane_line_probs[1]), float(lane_line_probs[2])
+    if math.isfinite(lp) and math.isfinite(rp):
+      l_prob, r_prob = lp, rp
+
+  # Keep gentle ver-1.0 gain during normal lane tracking (|y_center| <= 0.28m) and during
+  # single-lane / unstable-width reacquisition after laneless sections. Only reinforce
+  # drift recovery when both inner lane lines are strongly confident with normal width.
+  dual_lane_confident = (
+    l_prob >= 0.55 and r_prob >= 0.55
+    and 2.7 <= lane_width <= 4.2
+  )
+  if dual_lane_confident:
+    drift_boost = float(np.interp(abs(y_center), [0.28, 0.45, 0.65], [1.0, 1.45, 1.80]))
+  else:
+    drift_boost = 1.0
+  excess_drift = math.copysign(min(abs(y_center) - deadzone, 0.48), y_center)
   adjust_strength = adjust * 0.01
 
   # Pure pursuit lookahead distance (12m to 28m)
@@ -512,9 +527,9 @@ def compute_laneless_center_assist(base_curvature: float, v_ego: float, adjust_p
   speed_damping = float(np.interp(v_ego * 3.6, [40.0, 80.0, 120.0], [1.0, 0.85, 0.65]))
   delta_kappa_target = pure_pursuit_curv * adjust_strength * drift_boost * lane_conf * curve_gate * speed_damping
 
-  # Bound maximum restorative curvature rate (<= 0.08 m/s^2 for normal drift, up to ~0.224 m/s^2 at large drift)
+  # Bound maximum restorative curvature rate (<= 0.08 m/s^2 for normal/single-lane, up to ~0.144 m/s^2 dual-lane)
   max_lat_accel = 0.08 * drift_boost
-  max_curv_cap = float(np.interp(drift_boost, [1.0, 2.8], [0.0012, 0.0020]))
+  max_curv_cap = float(np.interp(drift_boost, [1.0, 1.8], [0.0012, 0.0016]))
   max_delta = max_lat_accel * (adjust_strength / 0.10) / max(v_ego ** 2, 25.0)
   max_delta = min(max_delta, max_curv_cap)
   delta_kappa = float(np.clip(delta_kappa_target, -max_delta, max_delta))

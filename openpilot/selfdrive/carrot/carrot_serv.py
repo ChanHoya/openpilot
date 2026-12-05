@@ -200,8 +200,6 @@ class CarrotServ:
     self.gas_pressed_state = False
     self.speed_event_gas_pressed = False
     self.source_last = "none"
-    self.gap_ramp_speed = 0.0
-    self.gap_ramp_last_time = None
     self.school_zone_gas_override_started_at = None
     self.school_zone_suppressed = False
 
@@ -582,64 +580,6 @@ class CarrotServ:
     self.source_last = source
     if desired_speed < self.gas_override_speed:
       return self.gas_override_speed, "gas"
-    return desired_speed, source
-
-  def _apply_gap_accel_ramp(self, sm, CS, desired_speed, source, v_ego_kph, now=None):
-    if now is None:
-      now = time.monotonic()
-
-    long_active = False
-    try:
-      alive = getattr(sm, "alive", None)
-      if isinstance(alive, dict):
-        if alive.get("carControl", False):
-          long_active = bool(sm["carControl"].longActive)
-      elif sm is not None:
-        long_active = bool(sm["carControl"].longActive)
-    except Exception:
-      long_active = False
-
-    v_cruise_kph = float(getattr(CS, "vCruise", 0.0)) if CS is not None else 0.0
-    last_time = getattr(self, "gap_ramp_last_time", None)
-    ramp_speed = float(getattr(self, "gap_ramp_speed", 0.0))
-
-    if (
-      CS is None
-      or not long_active
-      or bool(getattr(CS, "gasPressed", False))
-      or bool(getattr(CS, "brakePressed", False))
-      or v_ego_kph < 10.0
-      or not math.isfinite(v_cruise_kph)
-      or v_cruise_kph <= 0.0
-      or v_cruise_kph >= 250.0
-    ):
-      self.gap_ramp_speed = 0.0
-      self.gap_ramp_last_time = now
-      return desired_speed, source
-
-    v_goal = min(v_cruise_kph, float(desired_speed))
-    if ramp_speed <= 0.0:
-      if (v_goal - v_ego_kph) > 12.0:
-        ramp_speed = min(v_goal, v_ego_kph + 10.0)
-      else:
-        self.gap_ramp_speed = 0.0
-        self.gap_ramp_last_time = now
-        return desired_speed, source
-    else:
-      dt = 0.1 if last_time is None else max(0.0, min(0.5, now - last_time))
-      ramp_speed = min(v_goal, ramp_speed + 4.0 * dt)
-      ramp_speed = max(ramp_speed, min(v_goal, v_ego_kph + 7.0))
-      ramp_speed = min(ramp_speed, min(v_goal, v_ego_kph + 13.0))
-      if ramp_speed >= v_goal - 2.0 or (v_goal - v_ego_kph) <= 7.0:
-        self.gap_ramp_speed = 0.0
-        self.gap_ramp_last_time = now
-        return desired_speed, source
-
-    self.gap_ramp_speed = ramp_speed
-    self.gap_ramp_last_time = now
-
-    if ramp_speed < float(desired_speed) - 0.5 and ramp_speed < v_cruise_kph - 0.5:
-      return int(round(ramp_speed)), "acc"
     return desired_speed, source
 
   def _update_tbt(self):
@@ -1577,9 +1517,6 @@ class CarrotServ:
     if CS is not None:
       desired_speed, source = self._apply_speed_source_gas_floor(
         CS, desired_speed, source, v_ego_kph, road_speed_limit_changed,
-      )
-      desired_speed, source = self._apply_gap_accel_ramp(
-        sm, CS, desired_speed, source, v_ego_kph,
       )
 
       self.debugText += f"route={route_speed:.1f}"#f"desired={desired_speed:.1f},{source},g={self.gas_override_speed:.0f}"

@@ -414,32 +414,22 @@ def compute_curve_inner_curvature_assist(base_curvature, yaws, yaw_rates, t_idxs
 
   # 2. Lane-bounded inner-curve bias & asymmetric outer-drift guard
   delta_kappa_lane = 0.0
-  outer_blend = 0.0
+  is_outer_drift = False
   intrusion_blend = 0.0
   if lane_est is not None:
+    target_y = y_center + curve_sign * max_inner_shift
+    lookahead_dist = float(np.clip(v_ego * 1.15, 11.5, 26.0))
+    pure_pursuit_curv = (2.0 * target_y) / (lookahead_dist ** 2)
+
     inner_overshoot = max(0.0, -drift_metric - max_inner_shift)
     line_intrusion = max(0.0, 0.95 - inside_clearance)
-    lookahead_base = float(np.clip(v_ego * 1.15, 11.5, 26.0))
     if drift_metric > 0.02 and line_intrusion <= 0.0:
-      # Drifting toward outside of curve: ramp smoothly without step jump, use longer lookahead,
-      # and guide toward lane center first before adding full inner offset.
-      outer_blend = float(np.interp(drift_metric, [0.02, 0.18, 0.40], [0.0, 0.75, 1.0]))
-      lookahead_outer = float(np.clip(v_ego * 1.30, 12.2, 28.0))
-      lookahead_dist = lookahead_base + outer_blend * (lookahead_outer - lookahead_base)
-      inner_shift_taper = float(np.interp(drift_metric, [0.08, 0.45], [1.0, 0.65]))
-      target_y = y_center + curve_sign * max_inner_shift * inner_shift_taper
-      pure_pursuit_curv = (2.0 * target_y) / (lookahead_dist ** 2)
-
-      base_gain = 0.45 * high_curv_taper
-      outer_boost = float(np.interp(abs(base), [0.008, 0.018], [1.32, 1.08]))
-      outer_curv_taper = float(np.interp(abs(base), [0.008, 0.018], [1.0, 0.90]))
-      outer_target_gain = (0.60 + 0.38 * bias_strength) * outer_boost * outer_curv_taper
-      outer_gain = base_gain + outer_blend * (outer_target_gain - base_gain)
-      delta_kappa_lane = lane_conf * ramp * s_curve_factor * apex_factor * outer_gain * pure_pursuit_curv
+      # Drifting toward outside of curve: corrective recovery (tapered on tight high-curvature turns)
+      is_outer_drift = True
+      outer_boost = float(np.interp(abs(base), [0.008, 0.018], [1.45, 1.05]))
+      delta_kappa_lane = lane_conf * ramp * s_curve_factor * apex_factor * (0.60 + 0.40 * bias_strength) * outer_boost * pure_pursuit_curv
     elif drift_metric < -max_inner_shift or line_intrusion > 0.0:
       # Gently ease outward when inside target, escalating progressively only near the inside line
-      target_y = y_center + curve_sign * max_inner_shift
-      pure_pursuit_curv = (2.0 * target_y) / (lookahead_base ** 2)
       intrusion_blend = max(
         float(np.interp(line_intrusion, [0.0, 0.50], [0.0, 1.0])),
         float(np.interp(inner_overshoot, [0.45, 1.15], [0.0, 1.0])),
@@ -448,11 +438,9 @@ def compute_curve_inner_curvature_assist(base_curvature, yaws, yaw_rates, t_idxs
       delta_kappa_lane = lane_conf * max(ramp, intrusion_blend) * inner_gain * pure_pursuit_curv
     else:
       # Centered or mild inside: gentle guidance only at entry
-      target_y = y_center + curve_sign * max_inner_shift
-      pure_pursuit_curv = (2.0 * target_y) / (lookahead_base ** 2)
       delta_kappa_lane = lane_conf * ramp * s_curve_factor * apex_factor * high_curv_taper * 0.45 * pure_pursuit_curv
 
-  outer_headroom = 1.0 + 0.25 * outer_blend if outer_blend > 0.0 else float(np.interp(intrusion_blend, [0.0, 1.0], [1.0, 2.40]))
+  outer_headroom = 1.25 if is_outer_drift else float(np.interp(intrusion_blend, [0.0, 1.0], [1.0, 2.40]))
   max_delta = (0.28 + 0.42 * bias_strength) * max(ramp, intrusion_blend) * outer_headroom / max(v_ego ** 2, 25.0)
   raw_delta = delta_kappa_lead + delta_kappa_lane
   # Dampen mid-curve outward unwind while the curve ahead is still holding/tightening with safe inside clearance
@@ -493,31 +481,13 @@ def compute_laneless_center_assist(base_curvature: float, v_ego: float, adjust_p
   if lane_est is None:
     return base
 
-  y_center, lane_width, lane_conf = lane_est
+  y_center, _lane_width, lane_conf = lane_est
   # Deadzone: 12cm (0.12m). If drift is within 12cm of lane center, do not intervene to prevent hunting.
   deadzone = 0.12
   if abs(y_center) <= deadzone:
     return base
 
-  l_prob = 0.0
-  r_prob = 0.0
-  if lane_line_probs is not None and len(lane_line_probs) >= 3:
-    lp, rp = float(lane_line_probs[1]), float(lane_line_probs[2])
-    if math.isfinite(lp) and math.isfinite(rp):
-      l_prob, r_prob = lp, rp
-
-  # Keep gentle ver-1.0 gain during normal lane tracking (|y_center| <= 0.28m) and during
-  # single-lane / unstable-width reacquisition after laneless sections. Only reinforce
-  # drift recovery when both inner lane lines are strongly confident with normal width.
-  dual_lane_confident = (
-    l_prob >= 0.55 and r_prob >= 0.55
-    and 2.7 <= lane_width <= 4.2
-  )
-  if dual_lane_confident:
-    drift_boost = float(np.interp(abs(y_center), [0.28, 0.45, 0.65], [1.0, 1.45, 1.80]))
-  else:
-    drift_boost = 1.0
-  excess_drift = math.copysign(min(abs(y_center) - deadzone, 0.48), y_center)
+  excess_drift = math.copysign(min(abs(y_center) - deadzone, 0.35), y_center)
   adjust_strength = adjust * 0.01
 
   # Pure pursuit lookahead distance (12m to 28m)
@@ -525,13 +495,11 @@ def compute_laneless_center_assist(base_curvature: float, v_ego: float, adjust_p
   pure_pursuit_curv = (2.0 * excess_drift) / (lookahead_dist ** 2)
 
   speed_damping = float(np.interp(v_ego * 3.6, [40.0, 80.0, 120.0], [1.0, 0.85, 0.65]))
-  delta_kappa_target = pure_pursuit_curv * adjust_strength * drift_boost * lane_conf * curve_gate * speed_damping
+  delta_kappa_target = pure_pursuit_curv * adjust_strength * lane_conf * curve_gate * speed_damping
 
-  # Bound maximum restorative curvature rate (<= 0.08 m/s^2 for normal/single-lane, up to ~0.144 m/s^2 dual-lane)
-  max_lat_accel = 0.08 * drift_boost
-  max_curv_cap = float(np.interp(drift_boost, [1.0, 1.8], [0.0012, 0.0016]))
-  max_delta = max_lat_accel * (adjust_strength / 0.10) / max(v_ego ** 2, 25.0)
-  max_delta = min(max_delta, max_curv_cap)
+  # Bound maximum restorative curvature rate to maintain gentle feel (<= ~0.08 m/s^2 lat accel)
+  max_delta = 0.08 * (adjust_strength / 0.10) / max(v_ego ** 2, 25.0)
+  max_delta = min(max_delta, 0.0012)
   delta_kappa = float(np.clip(delta_kappa_target, -max_delta, max_delta))
 
   return float(base + delta_kappa)

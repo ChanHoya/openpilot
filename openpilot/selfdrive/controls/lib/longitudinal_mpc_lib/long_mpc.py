@@ -401,10 +401,6 @@ class LongitudinalMpc:
     x_lead = np.clip(x_lead, min_x_lead, 1e8)
     v_lead = np.clip(v_lead, 0.0, 1e8)
     a_lead = np.clip(a_lead, -10., 5.)
-    # Reject radar pitch/rebound positive acceleration noise from an already
-    # stopped lead while ego is still closing so final stopping does not relax prematurely.
-    if v_lead < 0.6 and a_lead > 0.0 and v_ego > v_lead + 0.35:
-      a_lead = 0.0
 
     lead_xv = self.extrapolate_lead(x_lead, v_lead, a_lead, a_lead_tau)
     return lead_xv, v_lead

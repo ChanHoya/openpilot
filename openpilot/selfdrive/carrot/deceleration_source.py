@@ -21,7 +21,6 @@ DECELERATION_SOURCE_LABELS = {
   "vturn": "vturn",
   "model": "model",
   "turn": "turn",
-  "acc": "acc",
 }
 
 
@@ -39,8 +38,6 @@ def deceleration_source_presentation(source: str | None) -> tuple[str, int]:
   normalized = str(source or "").strip().lower()
   if not normalized:
     return "apply", 2
-  if normalized == "acc":
-    return "acc", 1
   if is_vehicle_navigation_source(normalized):
     return DECELERATION_SOURCE_LABELS.get(normalized, normalized[:8]), 3
   if normalized in EXTERNAL_NAVI_SOURCES or normalized.endswith(":n"):

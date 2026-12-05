@@ -208,7 +208,6 @@ class VCruiseCarrot:
     self._cruise_ready = False
     self._cruise_cancel_state = False
     self._pause_auto_speed_up = False
-    self._auto_speed_context = None
     self._activate_cruise = 0
     self._cruise_available = False
     self._hold_interlock_active = False
@@ -841,13 +840,6 @@ class VCruiseCarrot:
           break
     return v_cruise_kph
 
-  def _road_limit_auto_target(self):
-    ratio = float(getattr(self, "autoSpeedUptoRoadSpeedLimit", 0.0))
-    road_limit = float(getattr(self, "nRoadLimitSpeed", 0.0))
-    if ratio <= 0.0 or road_limit < 30.0:
-      return 0.0
-    return road_limit * ratio
-
   def _auto_speed_up(self, v_cruise_kph):
     #if self._pause_auto_speed_up:
     #  return v_cruise_kph
@@ -860,25 +852,15 @@ class VCruiseCarrot:
       elif v_cruise_kph < apply_speed:
         v_cruise_kph = apply_speed
 
-    road_limit_kph = self._road_limit_auto_target()
+    road_limit_kph = self.nRoadLimitSpeed * self.autoSpeedUptoRoadSpeedLimit
     if road_limit_kph < 1.0:
       return v_cruise_kph
 
     if self.autoRoadSpeedLimitOffset > 0:
       self._v_cruise_kph_at_brake = self.nRoadLimitSpeed + self.autoRoadSpeedLimitOffset
 
-    ctx = getattr(self, "_auto_speed_context", None)
-    engaged, brake_pressed, steer_deg, blinker_on = ctx if ctx is not None else (False, False, 0.0, False)
-    lead_faster_ok = (self.d_rel > 0 and self.d_rel < 60 and self.v_lead_kph + 5 > v_cruise_kph)
-    open_road_ok = (
-      engaged and not brake_pressed
-      and (self.d_rel <= 0 or self.d_rel >= 60)
-      and self.xState not in [3, 5]
-      and abs(steer_deg) < 25
-      and not blinker_on
-    )
-    if not self._pause_auto_speed_up and v_cruise_kph < road_limit_kph and (lead_faster_ok or open_road_ok):
-      v_cruise_kph = road_limit_kph if open_road_ok else min(v_cruise_kph + 5, road_limit_kph)
+    if not self._pause_auto_speed_up and self.v_lead_kph + 5 > v_cruise_kph and v_cruise_kph < road_limit_kph and self.d_rel < 60:
+      v_cruise_kph = min(v_cruise_kph + 5, road_limit_kph)
     elif self.autoRoadSpeedAdjust < 0 and self.nRoadLimitSpeed != self.nRoadLimitSpeed_last:  # 도로제한속도가 바뀌면, 바뀐속도로 속도를 바꿈.
       if self.autoRoadSpeedLimitOffset < 0:
         v_cruise_kph = self.nRoadLimitSpeed * self.autoNaviSpeedSafetyFactor
@@ -1002,17 +984,6 @@ class VCruiseCarrot:
         pass
       elif self.v_ego_kph_set > self.autoGasTokSpeed:
         v_cruise_kph = self.v_ego_kph_set
-        road_limit_kph = self._road_limit_auto_target()
-        if road_limit_kph > 0.0:
-          self._pause_auto_speed_up = False
-          safe_road_limit = (
-            road_limit_kph > v_cruise_kph
-            and self.xState not in [3, 5]
-            and abs(CS.steeringAngleDeg) < 25
-            and (self.d_rel <= 0 or self.d_rel >= 12 or self.v_lead_kph > self.v_ego_kph_set + 2)
-          )
-          if safe_road_limit:
-            v_cruise_kph = max(v_cruise_kph, road_limit_kph)
         self._cruise_control(1, -1 if self.aTarget > 0.0 else 0, "Cruise on (speed)")
       elif abs(CS.steeringAngleDeg) < 20:
         if self.xState in [3, 5]:
@@ -1088,12 +1059,6 @@ class VCruiseCarrot:
     elif self._brake_pressed_count > 0:
       self._pause_auto_speed_up = True
 
-    self._auto_speed_context = (
-      bool(CC.enabled),
-      bool(CS.brakePressed),
-      float(CS.steeringAngleDeg),
-      bool(CS.leftBlinker or CS.rightBlinker),
-    )
     return self._auto_speed_up(v_cruise_kph)
 
   def _prepare_brake_gas(self, CS, CC):

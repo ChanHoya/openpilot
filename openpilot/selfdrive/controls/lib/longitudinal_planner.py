@@ -268,16 +268,9 @@ class LongitudinalPlanner:
 
       accel_limits = [A_CRUISE_MIN, max_a]
       curvature_future = get_future_curvature(sm['modelV2'], sm['controlsState'].desiredCurvature)
-      curve_factor = float(getattr(shaper, 'auto_curve_speed_factor', 1.0)) if shaper is not None else 1.0
-      if curve_factor < 1.0:
-        a_lat_max = float(np.clip(3.25 / max(0.75, curve_factor), 3.0, 4.1))
-        turn_safety_ratio = float(np.clip(np.interp(curve_factor, [0.85, 1.0], [0.82, 0.70]), 0.70, 0.82))
-      else:
-        a_lat_max = 3.0
-        turn_safety_ratio = 0.70
+      a_lat_max = 3.0
       accel_limits_turns = limit_accel_in_turns(
         v_ego, curvature_future, accel_limits, a_lat_max,
-        safety_ratio=turn_safety_ratio,
         model_msg=sm['modelV2'], v_cruise=v_cruise,
         current_curvature=sm['controlsState'].curvature,
       )
@@ -422,12 +415,6 @@ class LongitudinalPlanner:
       and not sm['carState'].brakePressed
       and not (getattr(self, 'tesla_traffic_decision', None) and self.tesla_traffic_decision.active)
     )
-    lead_pulling_away_safely = (
-      bool(getattr(lead, 'status', False))
-      and float(getattr(lead, 'vRel', 0.0)) > 0.5
-      and float(getattr(lead, 'aLeadK', 0.0)) > -0.20
-      and float(getattr(lead, 'dRel', 0.0)) > float(getattr(self.mpc, 'desired_distance', 0.0)) + 1.5
-    )
     preview_request = get_lead_preview_request(
       carrot.myDrivingMode,
       lead_status=(
@@ -435,7 +422,6 @@ class LongitudinalPlanner:
         and lead.status
         and lead.radar
         and lead.radarTrackId >= 0
-        and not lead_pulling_away_safely
       ),
       a_lead=lead.aLeadK,
       a_ego=sm['carState'].aEgo,
@@ -546,32 +532,10 @@ class LongitudinalPlanner:
           lane_change_active=bool(getattr(carrot, 'lane_change_active', False)),
           blinker_active=bool(getattr(cs, 'leftBlinker', False) or getattr(cs, 'rightBlinker', False)),
           lead_radar=bool(getattr(lead_one, 'radar', False)),
-          lead_prob=float(getattr(lead_one, 'modelProb', 1.0)),
-          v_cruise=float(v_cruise),
-          max_accel=float(accel_limits_turns[1]),
         )
         output_a_target = res.a_target
         output_v_target_now = res.v_target_now
         output_j_target_now = res.j_target_now
-        lead_d = float(getattr(lead_one, 'dRel', 0.0))
-        lead_vr = float(getattr(lead_one, 'vRel', 0.0))
-        lead_v = float(getattr(lead_one, 'vLead', v_ego + lead_vr))
-        genuine_lead_depart = (
-          (lead_d >= 3.3 and lead_vr > 0.45 and lead_v > 0.8)
-          or (lead_d >= 4.5 and lead_vr > 0.30 and lead_v > 0.6)
-        )
-        if (res.shaped and not res.is_urgent and self.output_should_stop and res.a_target > 0.15
-            and not self.fcw and not force_slow_decel and not tesla_traffic_active
-            and bool(getattr(lead_one, 'status', False))
-            and genuine_lead_depart):
-          self.output_should_stop = False
-        if (not reset_state and not cs.gasPressed and not cs.brakePressed
-            and bool(getattr(lead_one, 'status', False))
-            and float(getattr(lead_one, 'vLead', 99.0)) < 0.8
-            and 0.0 <= v_ego < 0.9
-            and float(getattr(lead_one, 'vRel', 0.0)) < -0.10
-            and float(getattr(lead_one, 'dRel', 99.0)) < max(float(carrot.stop_distance) - 1.2, 2.8)):
-          self.output_should_stop = True
         if res.curve_decel > 0.05:
           coasting_turn_blocked = True
         closing_or_braking_lead = (

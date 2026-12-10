@@ -487,7 +487,12 @@ class CarrotMan:
 
 
   def _select_navigation_route(self, carrot_navi):
-    selected = self.route_source.select(self.carrot_serv._external_navigation_connected(), carrot_navi)
+    vehicle_navi_active = bool(
+      getattr(self.carrot_serv, 'vehicle_navi_tbt_active', False) or
+      getattr(self.carrot_serv, 'vehicle_navi_guidance', None) is not None
+    )
+    selected = self.route_source.select(self.carrot_serv._external_route_connected(), carrot_navi,
+                                        vehicle_navi_active=vehicle_navi_active)
     if selected is not None:
       self.navi_points = [(c['longitude'], c['latitude']) for c in selected]
       self.navi_points_start_index = 0
@@ -2162,7 +2167,7 @@ class CarrotMan:
 
 def main():
   try:
-    set_core_affinity([0, 1, 2, 3])
+    set_core_affinity([0, 1, 2])
   except Exception:
     print("[carrot_man] failed to set core affinity")
 

@@ -444,10 +444,11 @@ def test_curve_selection_ignores_retired_model_speed(monkeypatch, mode, expected
   monkeypatch.setattr(serv, '_update_carrot_navi', lambda _sm: False)
   monkeypatch.setattr(serv, '_update_gps', lambda *_args: 0.)
   monkeypatch.setattr(serv, 'update_nav_instruction', lambda _sm: None)
-  monkeypatch.setattr(serv, 'update_auto_turn', lambda *_args: (250., 'none', 250., 0.))
+  monkeypatch.setattr(serv, 'update_auto_turn', lambda *_args, **_kwargs: (250., 'none', 250., 0.))
   monkeypatch.setattr(serv, '_vehicle_navigation_display', lambda _cs: (False, 0, False))
 
   class SubMaster(dict):
+    valid = {"carState": True}
     alive = {'carState': False, 'selfdriveState': False, 'navInstruction': False}
 
   sm = SubMaster(modelV2=SimpleNamespace(meta=SimpleNamespace(modelTurnSpeed=16.)))
@@ -551,11 +552,12 @@ def test_simultaneous_camera_and_speed_bump_prioritizes_bump_when_closer(monkeyp
   monkeypatch.setattr(serv, '_update_carrot_navi', lambda _sm: True)
   monkeypatch.setattr(serv, '_update_gps', lambda *_args: 0.)
   monkeypatch.setattr(serv, 'update_nav_instruction', lambda _sm: None)
-  monkeypatch.setattr(serv, 'update_auto_turn', lambda *_args: (250., 'none', 250., 0.))
+  monkeypatch.setattr(serv, 'update_auto_turn', lambda *_args, **_kwargs: (250., 'none', 250., 0.))
   monkeypatch.setattr(serv, '_vehicle_navigation_display', lambda _cs: (False, 0, False))
 
   class SubMaster(dict):
     alive = {'carState': False, 'selfdriveState': False, 'navInstruction': False}
+    valid = alive
 
   sm = SubMaster()
   sent = {}
@@ -625,10 +627,11 @@ def test_vehicle_hda_bump_publishes_xspd_type_22(monkeypatch):
   monkeypatch.setattr(serv, '_update_carrot_navi', lambda _sm: False)
   monkeypatch.setattr(serv, '_update_gps', lambda *_args: 0.)
   monkeypatch.setattr(serv, 'update_nav_instruction', lambda _sm: None)
-  monkeypatch.setattr(serv, 'update_auto_turn', lambda *_args: (250., 'none', 250., 0.))
+  monkeypatch.setattr(serv, 'update_auto_turn', lambda *_args, **_kwargs: (250., 'none', 250., 0.))
 
   class SubMaster(dict):
     alive = {'carState': True, 'selfdriveState': True, 'navInstruction': False}
+    valid = alive
 
   sm = SubMaster({
     'carState': SimpleNamespace(
@@ -690,7 +693,7 @@ def test_sdi_bump_publishes_xspd_type_22_before_decel_and_decrements_nsdidist(mo
   monkeypatch.setattr(serv, '_update_carrot_navi', lambda _sm: True)
   monkeypatch.setattr(serv, '_update_gps', lambda *_args: 0.)
   monkeypatch.setattr(serv, 'update_nav_instruction', lambda _sm: None)
-  monkeypatch.setattr(serv, 'update_auto_turn', lambda *_args: (250., 'none', 250., 0.))
+  monkeypatch.setattr(serv, 'update_auto_turn', lambda *_args, **_kwargs: (250., 'none', 250., 0.))
 
   # Primary camera is absent, secondary SDI reports a bump at 95m while road limit is 40 km/h (so source == "road")
   serv.nSdiType = -1
@@ -702,6 +705,7 @@ def test_sdi_bump_publishes_xspd_type_22_before_decel_and_decrements_nsdidist(mo
 
   class SubMaster(dict):
     alive = {'carState': True, 'selfdriveState': True, 'navInstruction': False}
+    valid = alive
 
   sm = SubMaster({
     'carState': SimpleNamespace(

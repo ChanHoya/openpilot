@@ -1,9 +1,9 @@
 name: Auto Merge Upstream & Validate
 
 on:
-  schedule:
-    # 매일 UTC 19:00 (한국 시간 새벽 4:00) 정기 실행
-    - cron: '0 19 * * *'
+  # Daily scheduled auto-merge disabled: upstream divergence causes recurring merge
+  # conflicts on custom settings/web/control files and risks overwriting ver-1.0 feel.
+  # Run manually via GitHub Actions "Run workflow" when an upstream sync is desired.
   workflow_dispatch: # GitHub Actions 웹 페이지에서 수동 트리거 지원
 
 permissions:
@@ -48,6 +48,8 @@ jobs:
         run: |
           echo "Attempting to merge upstream/carrot-wip into carrot-wip..."
           if ! git merge upstream/carrot-wip -m "Merge upstream/carrot-wip into carrot-wip (auto-merge)"; then
+            echo "Conflicting files:"
+            git diff --name-only --diff-filter=U
             echo "::error::Merge conflict encountered! Aborting merge to prevent breaking carrot-wip."
             git merge --abort
             exit 1

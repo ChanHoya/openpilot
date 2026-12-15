@@ -665,3 +665,37 @@ def test_mpc_passes_configured_stop_distance_to_live_and_prediction(mpc_class, m
   run_update(mpc_class, stop_distance=9.)
   assert {method for method, _ in calls} == {'update', 'margins'}
   assert all(distance == 9. for _, distance in calls)
+
+
+def test_mpc_brake_release_relieves_cost_while_receding_and_bounds_level3_gap(mpc_class):
+  # During post-brake recovery (ego_accel < -0.10) with receding lead and gap headroom,
+  # aChangeCost is relieved on lead0 and cruise even when level=3 response alone wasn't active.
+  mpc = run_update(
+    mpc_class, level=3, distance=26.0, speed=14.0, lead_speed=15.3,
+    lead_accel=0.0, ego_accel=-0.50, gap_enabled=True,
+  )
+  assert mpc.a_change_cost < 120.0
+  # Level 3 bounds LeadGapState extra TF to <= 0.25s (margin <= 0.25 * v_ego)
+  assert 0.0 < mpc.lead_gap_margins[0, 0] <= 0.25 * 14.0 + 1e-6
+
+  # Once braking has released (ego_accel >= -0.10) and lead is not accelerating, cost returns to 200
+  mpc_flat = run_update(
+    mpc_class, level=3, distance=26.0, speed=14.0, lead_speed=15.3,
+    lead_accel=0.0, ego_accel=-0.05, gap_enabled=True,
+  )
+  assert mpc_flat.a_change_cost == pytest.approx(200.0)
+
+
+def test_mpc_rejects_stopped_lead_radar_rebound_while_closing(mpc_class):
+  mpc = mpc_class()
+  mpc.set_cur_state(4.0, -0.5)
+  rebound_lead = SimpleNamespace(status=True, dRel=12.0, vLead=0.2, aLeadK=0.8, aLeadTau=1.5)
+  xv_rebound, _ = mpc.process_lead(rebound_lead)
+  flat_lead = SimpleNamespace(status=True, dRel=12.0, vLead=0.2, aLeadK=0.0, aLeadTau=1.5)
+  xv_flat, _ = mpc.process_lead(flat_lead)
+  np.testing.assert_allclose(xv_rebound, xv_flat)
+
+  # Real moving departure (vLead >= 0.6) preserves positive aLeadK
+  moving_lead = SimpleNamespace(status=True, dRel=12.0, vLead=1.2, aLeadK=0.8, aLeadTau=1.5)
+  xv_moving, _ = mpc.process_lead(moving_lead)
+  assert xv_moving[-1, 1] > xv_flat[-1, 1]

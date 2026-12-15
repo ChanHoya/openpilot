@@ -335,3 +335,29 @@ def test_response_ramp_uses_elapsed_time_across_planner_rates(level):
       result = state.update(mpc_request(level), dt, 10)
     strengths.append(result.strength)
   assert strengths == pytest.approx([strengths[0]] * 3)
+
+
+def test_kinematic_preview_blocks_receding_accel_choke_and_opens_hard_braking():
+  # Receding lead while ego accelerates (seg 59 style): cap preview cut at <= 0.05 m/s^2
+  receding = apply_preview_target(
+    1.05, 0.35, DRIVING_MODE_NORMAL,
+    a_lead=0.10, v_rel=1.7, gap_margin=6.0,
+  )
+  assert receding == pytest.approx(1.00)
+
+  # Sudden hard braking lead ahead while base is still slightly positive (seg 70 style):
+  # prebrake floor opens smoothly below -0.03 toward -0.30
+  hard_pre = apply_preview_target(
+    0.04, -0.45, DRIVING_MODE_NORMAL,
+    a_lead=-3.45, v_rel=0.10, gap_margin=4.4,
+  )
+  assert hard_pre == pytest.approx(-0.30)
+
+  # Already decelerating behind braking & closing lead (seg 69 style):
+  # active delta cap expands from 0.08 toward 0.30 without adding acceleration
+  active_decel = apply_preview_target(
+    -0.50, -1.00, DRIVING_MODE_NORMAL,
+    a_lead=-1.50, v_rel=-1.80, gap_margin=-6.0,
+  )
+  assert active_decel < -0.65
+  assert active_decel >= -0.80

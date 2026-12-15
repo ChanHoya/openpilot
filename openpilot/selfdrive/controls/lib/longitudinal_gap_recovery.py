@@ -33,7 +33,7 @@ class LeadGapState:
     self.relative_speed = 0.0
 
   def update(self, *, level, track_id, enabled, dt, ego_speed, lead_speed, relative_speed,
-             distance, desired_distance, base_tf, stop_distance=6.0):
+             distance, desired_distance, base_tf, stop_distance=6.0, max_extra_tf=None):
     values = (dt, ego_speed, lead_speed, relative_speed, distance, desired_distance, base_tf, stop_distance)
     if (not enabled or level not in range(len(RECOVERY_TAU)) or track_id < 0
         or not all(map(math.isfinite, values)) or dt <= 0.0 or ego_speed < 0.0 or distance <= 0.0 or base_tf < 0.0 or stop_distance < 0.0):
@@ -41,6 +41,8 @@ class LeadGapState:
       return 0.0
 
     cap = max(0.0, MAX_TOTAL_TF - base_tf)
+    if max_extra_tf is not None and math.isfinite(max_extra_tf):
+      cap = min(cap, max(0.0, float(max_extra_tf)))
     candidate = min(cap, CAPTURE_FRACTION * max(0.0, distance - desired_distance) / max(ego_speed, MIN_CAPTURE_SPEED))
     key = (level, track_id)
     acquired = key != self.key
@@ -69,7 +71,7 @@ class LeadGapState:
     return self.extra_tf * entry_weight(self.strength)
 
   def margins(self, *, level, times, ego_speeds, lead_speeds, base_tf,
-              lead_distances=None, desired_distances=None, stop_distance=6.0):
+              lead_distances=None, desired_distances=None, stop_distance=6.0, max_extra_tf=None):
     if self.key is None or level not in range(len(RECOVERY_TAU)):
       return np.zeros_like(times)
     # Roll a copy through the SAME capture, entry and recovery rules. Anchor
@@ -85,6 +87,9 @@ class LeadGapState:
       desired_distances = np.full_like(times, self.desired_distance)
     else:
       desired_distances = self.desired_distance + desired_distances - desired_distances[0]
+    cap = max(0.0, MAX_TOTAL_TF - base_tf)
+    if max_extra_tf is not None and math.isfinite(max_extra_tf):
+      cap = min(cap, max(0.0, float(max_extra_tf)))
     predicted = copy(self)
     margins = np.zeros_like(times)
     previous_time = 0.0
@@ -94,8 +99,9 @@ class LeadGapState:
         predicted.update(level=level, track_id=self.key[1], enabled=True, dt=dt,
                          ego_speed=float(ego_speeds[i]), lead_speed=float(lead_speeds[i]),
                          relative_speed=float(relative_speeds[i]), distance=max(1e-3, float(lead_distances[i])),
-                         desired_distance=float(desired_distances[i]), base_tf=base_tf, stop_distance=stop_distance)
-      margins[i] = max(0.0, ego_speeds[i]) * min(predicted.extra_tf, max(0.0, MAX_TOTAL_TF - base_tf)) * entry_weight(predicted.strength)
+                         desired_distance=float(desired_distances[i]), base_tf=base_tf,
+                         stop_distance=stop_distance, max_extra_tf=max_extra_tf)
+      margins[i] = max(0.0, ego_speeds[i]) * min(predicted.extra_tf, cap) * entry_weight(predicted.strength)
       previous_time = t
     return margins
 

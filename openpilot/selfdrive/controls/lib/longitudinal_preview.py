@@ -288,6 +288,10 @@ def apply_preview_target(
   base_target: float,
   preview_target: float,
   driving_mode,
+  *,
+  a_lead: float | None = None,
+  v_rel: float | None = None,
+  gap_margin: float | None = None,
 ) -> float:
   """Apply only bounded early deceleration; never add acceleration post-MPC."""
   tuning = MODE_TUNING.get(_mode_value(driving_mode))
@@ -299,10 +303,39 @@ def apply_preview_target(
   # Keep using that remaining preview across relative-acceleration zero
   # crossings; gating it again here abruptly drops and reapplies the correction.
   candidate = min(float(preview_target), base)
+  has_kinematics = (
+    a_lead is not None and v_rel is not None and gap_margin is not None
+    and all(math.isfinite(float(v)) for v in (a_lead, v_rel, gap_margin))
+  )
+  if has_kinematics:
+    a_l = float(a_lead)
+    vr = float(v_rel)
+    gm = float(gap_margin)
+    decel_sev = max(0.0, min(1.0, (-a_l - 0.50) / 1.50))
+    closing_sev = max(0.0, min(1.0, (-vr - 1.20) / 2.00)) * max(0.0, min(1.0, (2.00 - gm) / 4.00))
+    brake_sev = max(decel_sev, closing_sev)
+    if vr < 0.30 or gm < 3.0:
+      approach_w = 1.0
+    elif a_l < -1.50 and gm < 8.0:
+      approach_w = max(0.0, min(1.0, (8.0 - gm) / 5.0))
+    else:
+      approach_w = 0.0
+  else:
+    a_l = 0.0
+    vr = 0.0
+    gm = 0.0
+    brake_sev = 0.0
+    approach_w = 0.0
+
   if base > 0.0:
-    candidate = max(candidate, tuning.prebrake_floor)
-    if tuning.predecel_delta_max is not None:
+    eff_prebrake_floor = tuning.prebrake_floor - 0.27 * brake_sev * approach_w
+    candidate = max(candidate, eff_prebrake_floor)
+    if has_kinematics and a_l > -0.35 and vr > 0.20:
+      accel_choke_cap = 0.05 if (vr > 0.50 and gm > 2.0) else 0.10
+      candidate = max(candidate, base - accel_choke_cap)
+    elif tuning.predecel_delta_max is not None:
       candidate = max(candidate, base - tuning.predecel_delta_max)
   else:
-    candidate = max(candidate, base - tuning.active_decel_delta_max)
+    eff_active_delta = tuning.active_decel_delta_max + 0.22 * brake_sev * approach_w
+    candidate = max(candidate, base - eff_active_delta)
   return float(candidate)

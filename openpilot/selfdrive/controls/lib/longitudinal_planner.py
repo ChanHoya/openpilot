@@ -415,6 +415,20 @@ class LongitudinalPlanner:
       and not sm['carState'].brakePressed
       and not (getattr(self, 'tesla_traffic_decision', None) and self.tesla_traffic_decision.active)
     )
+    lead_has_kinematics = hasattr(lead, 'vRel') and hasattr(lead, 'dRel')
+    lead_d_rel = float(getattr(lead, 'dRel', 0.0))
+    lead_v_rel = float(getattr(lead, 'vRel', 0.0))
+    lead_a_k = float(getattr(lead, 'aLeadK', 0.0))
+    desired_d = float(getattr(self.mpc, 'desired_distance', 0.0))
+    lead_gap_margin = lead_d_rel - desired_d
+    lead_pulling_away_safely = (
+      lead_has_kinematics
+      and bool(getattr(lead, 'status', False))
+      and (
+        (lead_v_rel > 0.35 and lead_a_k > -0.30 and lead_gap_margin > 1.0)
+        or (lead_v_rel > 0.90 and lead_a_k > -0.90 and lead_gap_margin > 4.0)
+      )
+    )
     preview_request = get_lead_preview_request(
       carrot.myDrivingMode,
       lead_status=(
@@ -422,6 +436,7 @@ class LongitudinalPlanner:
         and lead.status
         and lead.radar
         and lead.radarTrackId >= 0
+        and not lead_pulling_away_safely
       ),
       a_lead=lead.aLeadK,
       a_ego=sm['carState'].aEgo,
@@ -449,10 +464,17 @@ class LongitudinalPlanner:
       action_t=self.lead_preview_action_time,
       vEgoStopping=vEgoStopping,
     )
+    shaper_for_preview = getattr(self, 'human_longitudinal', None)
+    lead_a_preview = lead_a_k
+    if lead_has_kinematics and shaper_for_preview is not None and bool(getattr(lead, 'status', False)):
+      lead_a_preview = min(lead_a_k, float(getattr(shaper_for_preview, 'a_lead_filtered', lead_a_k)))
     output_a_target_mpc = apply_preview_target(
       output_a_target_base,
       output_a_target_preview,
       carrot.myDrivingMode,
+      a_lead=lead_a_preview if (lead_has_kinematics and lead.status) else None,
+      v_rel=lead_v_rel if (lead_has_kinematics and lead.status) else None,
+      gap_margin=lead_gap_margin if (lead_has_kinematics and lead.status) else None,
     ) if preview_enabled else output_a_target_base
     output_a_target_e2e = sm['modelV2'].action.desiredAcceleration
     output_should_stop_e2e = sm['modelV2'].action.shouldStop

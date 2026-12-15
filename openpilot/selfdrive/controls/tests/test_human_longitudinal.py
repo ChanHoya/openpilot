@@ -859,3 +859,39 @@ def test_g80_late_vision_closing_standstill_launch_and_open_catchup():
   assert r_mid.a_target >= 0.70
 
 
+def test_sustained_lead_deceleration_anticipation_vs_non_trigger_cases():
+  """Seg 69/70 style sustained braking lead anticipates earlier; receding/mild/far cases stay calm."""
+  # 1) Seg 69 style: 66 km/h, d=33m (under desired ~38m), v_rel=-1.6, sustained a_lead=-1.15
+  sh_brake = HumanLongitudinalShaper(dt=0.05)
+  v_ego = 66.0 / 3.6
+  for _ in range(4):
+    _step_shaper(sh_brake, a_mpc=-0.25, v_ego=v_ego, a_ego=-0.25, d_rel=35.0, v_rel=-1.2, a_lead=-0.8)
+  outs = []
+  for i in range(14):
+    outs.append(_step_shaper(
+      sh_brake, a_mpc=-0.35, v_ego=v_ego, a_ego=-0.35,
+      d_rel=33.5 - i * 0.15, v_rel=-1.6, a_lead=-1.15, t_follow=1.0, stop_dist=4.8,
+    ).a_target)
+  assert outs[-1] <= -0.45
+  assert outs[-1] < -0.35
+
+  # 2) Mild -0.45 deceleration keeps natural coast dwell untouched
+  sh_mild = HumanLongitudinalShaper(dt=0.05)
+  _step_shaper(sh_mild, a_mpc=0.30, v_ego=v_ego, a_ego=0.30, d_rel=35.0, v_rel=0.0, a_lead=0.0)
+  for _ in range(8):
+    r_mild = _step_shaper(
+      sh_mild, a_mpc=-0.45, v_ego=v_ego, a_ego=0.0,
+      d_rel=38.0, v_rel=-0.5, a_lead=-0.45, t_follow=1.0, stop_dist=4.8,
+    )
+  assert r_mild.a_target >= -0.30
+
+  # 3) Far open gap (d_headroom > 8m) never triggers braking anticipation on transient a_lead dip
+  sh_far = HumanLongitudinalShaper(dt=0.05)
+  for _ in range(6):
+    r_far = _step_shaper(
+      sh_far, a_mpc=0.50, v_ego=v_ego, a_ego=0.30,
+      d_rel=55.0, v_rel=-0.3, a_lead=-0.80, t_follow=1.0, stop_dist=4.8,
+    )
+  assert r_far.a_target > 0.10
+
+

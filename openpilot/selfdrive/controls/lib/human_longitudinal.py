@@ -575,6 +575,7 @@ class HumanLongitudinalShaper:
     target = float(a_mpc)
     shaped = False
     stop_flared = False
+    lead_decel_anticipated = False
 
     # 1) Cruising following-gap buffer on the acceleration side (>25 km/h), fading out on open-gap highway catches
     if lead_status and d_safe > 0.1 and not is_urgent and v_kph > 25.0 and target > 0.0:
@@ -592,14 +593,46 @@ class HumanLongitudinalShaper:
         target = eff_cap
         shaped = True
 
+    # 2a) Early lead-deceleration anticipation and far-lead highway pre-coast
+    if (lead_status and lead_radar and not (blinker_active or lane_change_active)
+        and v_kph >= 25.0 and d_safe > max(8.0, float(stop_dist) + 2.0)
+        and d_safe < max(48.0, v_safe * 2.6)
+        and a_lead_f < -0.55 and d_headroom < 5.0
+        and (v_rel_safe < -0.65 or (v_rel_safe < -0.25 and a_lead_f < -1.10))):
+      al_w = float(np.clip(np.interp(-a_lead_f, [0.55, 1.45], [0.0, 1.0]), 0.0, 1.0))
+      vr_w = float(np.clip(np.interp(-v_rel_safe, [0.25, 2.20], [0.20, 1.0]), 0.0, 1.0))
+      hr_w = float(np.clip(np.interp(d_headroom, [-6.0, 1.0, 5.0], [1.0, 0.70, 0.0]), 0.0, 1.0))
+      if al_w * hr_w > 0.08:
+        antic_a = float(np.clip(
+          a_coast + 0.65 * (a_lead_f + 0.45) * hr_w * vr_w - 0.18 * max(0.0, -v_rel_safe - 0.8) * hr_w,
+          max(-1.45, a_coast - 1.15),
+          a_coast,
+        ))
+        early_lead = a_coast * (1.0 - al_w) + antic_a * al_w
+        if target > early_lead:
+          target = early_lead
+          shaped = True
+          lead_decel_anticipated = True
+
+    if (lead_status and not is_urgent and not (blinker_active or lane_change_active)
+        and v_kph >= 58.0 and 38.0 <= d_safe <= 110.0 and v_rel_safe <= -2.5
+        and a_lead_f <= 0.15 and ttc <= 10.5):
+      v_w = float(np.clip(np.interp(v_kph, [58.0, 76.0], [0.0, 1.0]), 0.0, 1.0))
+      vr_w = float(np.clip(np.interp(-v_rel_safe, [2.5, 5.5], [0.0, 1.0]), 0.0, 1.0))
+      d_w = float(np.clip(np.interp(d_safe, [45.0, 95.0, 110.0], [1.0, 0.80, 0.25]), 0.0, 1.0))
+      far_coast = float(np.interp(v_w * vr_w * d_w, [0.0, 0.40, 1.0], [0.0, a_coast, max(a_coast - 0.20, -0.50)]))
+      if target > far_coast:
+        target = far_coast
+        shaped = True
+
     # 2) Kinematic closing pre-decel for confirmed high-speed or rapid urban closing threats
     vision_closing_ok = (
       d_safe < max(72.0, min(115.0, v_safe * 3.6))
       and (v_rel_safe < -3.0 or a_kin_eff < -0.75)
     )
-    high_speed_closing = (v_kph > 55.0 and (ttc < 7.5 or d_gap < 8.0) and a_kin_eff < -0.55)
-    urban_fast_closing = (32.0 < v_kph <= 55.0 and (ttc < 6.8 or d_gap < 10.0)
-                          and (v_rel_safe < -4.5 or a_kin_eff < -0.85) and a_kin_eff < -0.60)
+    high_speed_closing = (v_kph > 55.0 and (ttc < 8.0 or d_gap < 9.0) and a_kin_eff < -0.50)
+    urban_fast_closing = (32.0 < v_kph <= 55.0 and (ttc < 7.2 or d_gap < 10.0)
+                          and (v_rel_safe < -3.8 or a_kin_eff < -0.75) and a_kin_eff < -0.55)
     if (lead_status and d_safe > max(8.0, float(stop_dist) + 2.0)
         and not (blinker_active or lane_change_active)
         and (lead_radar or vision_closing_ok)
@@ -627,7 +660,7 @@ class HumanLongitudinalShaper:
           shaped = True
 
     # 3) Human coast-first floor and accel-to-coast dwell (never lift cruise-driven or closing decel)
-    if (lead_status and d_safe > 0.1 and not is_urgent and v_safe > 3.5 and v_lead_safe > 2.5
+    if (lead_status and d_safe > 0.1 and not is_urgent and not lead_decel_anticipated and v_safe > 3.5 and v_lead_safe > 2.5
         and target < 0.0 and target >= -0.95 and a_kin_eff >= -0.55 and mpc_source != 'cruise' and curve_decel < 0.05):
       if d_headroom >= -1.5 and v_rel_safe >= -1.6 and a_lead_f >= -1.3:
         u_gap = float(np.interp(d_headroom, [-1.5, 0.5, 4.0], [1.0, 0.25, 0.0]))

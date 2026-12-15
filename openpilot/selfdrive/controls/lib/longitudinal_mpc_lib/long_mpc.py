@@ -89,6 +89,32 @@ def get_a_change_cost(prev_accel_constraint: bool, a_change_cost_starting: float
   return float(base_cost * np.clip(response_factor, 0.0, 1.0))
 
 
+def get_lead_gap_max_extra_tf(level: int) -> float | None:
+  # Level 0 preserves full legacy headroom; responsive levels bound comfort hold
+  # so opening gaps do not drift +5..20m while still cushioning takeoff smoothly.
+  return {1: 0.55, 2: 0.40, 3: 0.25, 4: 0.12}.get(int(level), None)
+
+
+def get_brake_release_cost_factors(*, enabled: bool, mode: str, reset_state: bool, source: str,
+                                   a_desired: float, lead_status: bool, v_rel: float,
+                                   a_lead: float, gap_margin: float, speed_error: float) -> tuple[float, float]:
+  """Relieve MPC aChangeCost strictly while releasing braking (a_desired < -0.10) behind a departing lead."""
+  values = (a_desired, v_rel, a_lead, gap_margin)
+  if (not enabled or mode != 'acc' or reset_state or not lead_status
+      or source not in ('lead0', 'lead1', 'cruise')
+      or not all(math.isfinite(v) for v in values)):
+    return 1.0, 1.0
+  if source == 'cruise' and (not math.isfinite(speed_error) or speed_error <= 1.0 / 3.6):
+    return 1.0, 1.0
+  if a_desired >= -0.10 or v_rel <= 0.35 or a_lead <= -0.25 or gap_margin <= 0.50:
+    return 1.0, 1.0
+  w_brake = float(np.clip(np.interp(-a_desired, [0.10, 0.50], [0.0, 1.0]), 0.0, 1.0))
+  w_vr = float(np.clip(np.interp(v_rel, [0.35, 1.00], [0.0, 1.0]), 0.0, 1.0))
+  w_gap = float(np.clip(np.interp(gap_margin, [0.50, 2.50], [0.0, 1.0]), 0.0, 1.0))
+  w = w_brake * w_vr * w_gap
+  return float(1.0 - 0.65 * w), float(1.0 - 0.35 * w)
+
+
 def get_T_FOLLOW(personality=log.LongitudinalPersonality.standard):
   if personality==log.LongitudinalPersonality.moreRelaxed:
     return 2.0
@@ -401,6 +427,10 @@ class LongitudinalMpc:
     x_lead = np.clip(x_lead, min_x_lead, 1e8)
     v_lead = np.clip(v_lead, 0.0, 1e8)
     a_lead = np.clip(a_lead, -10., 5.)
+    # Reject radar pitch/rebound positive acceleration noise from an already
+    # stopped lead while ego is still closing so final stopping does not relax prematurely.
+    if v_lead < 0.6 and a_lead > 0.0 and v_ego > v_lead + 0.35:
+      a_lead = 0.0
 
     lead_xv = self.extrapolate_lead(x_lead, v_lead, a_lead, a_lead_tau)
     return lead_xv, v_lead
@@ -565,13 +595,29 @@ class LongitudinalMpc:
     response_request = self.lead_response_state.update(response_request, self.dt, response_lead.radarTrackId)
     self.lead_accel_response_active = response_request.active
     self.lead_accel_response_level = response_request.level if response_request.active else 0
+    release_a_change_factor, release_jerk_factor = get_brake_release_cost_factors(
+      enabled=(lead_accel_response_enabled and response_track_stable),
+      mode=mode,
+      reset_state=reset_state,
+      source=self.source,
+      a_desired=a_ego,
+      lead_status=bool(
+        response_lead.status
+        and response_lead.radar
+        and response_lead.radarTrackId >= 0
+      ),
+      v_rel=response_lead.vRel,
+      a_lead=response_lead.aLeadK,
+      gap_margin=response_gap_margin,
+      speed_error=v_cruise - v_ego,
+    )
     self.set_weights(
       prev_accel_constraint,
       personality=personality,
       jerk_factor=jerk_factor,
       a_change_cost_starting=a_change_cost_starting,
-      a_change_cost_factor=response_request.a_change_cost_factor,
-      jerk_cost_factor=response_request.jerk_cost_factor,
+      a_change_cost_factor=min(response_request.a_change_cost_factor, release_a_change_factor),
+      jerk_cost_factor=min(response_request.jerk_cost_factor, release_jerk_factor),
     )
 
     # Extra TF is a comfort preference, not a change to physical lead obstacles,
@@ -582,6 +628,7 @@ class LongitudinalMpc:
     gap_safe_distance = get_safe_obstacle_distance(gap_v, t_follow, comfort_brake, stop_distance)
     self.lead_gap_margins[:] = 0.0
     comfort_reliefs = np.zeros_like(self.lead_gap_margins)
+    max_extra_tf = get_lead_gap_max_extra_tf(carrot.leadAccelResponse)
     for lead_index, (lead, lead_xv) in enumerate(((radarstate.leadOne, lead_xv_0), (radarstate.leadTwo, lead_xv_1))):
       eligible = (
         mode == 'acc' and lead_gap_enabled and not reset_state
@@ -595,10 +642,11 @@ class LongitudinalMpc:
       state.update(level=carrot.leadAccelResponse, track_id=lead.radarTrackId, enabled=eligible, dt=self.dt,
                    ego_speed=v_ego, lead_speed=lead.vLead if eligible else 0.0, relative_speed=lead.vRel if eligible else 0.0,
                    distance=lead.dRel if eligible else 0.0, desired_distance=self.base_desired_distances[lead_index],
-                   base_tf=t_follow, stop_distance=stop_distance)
+                   base_tf=t_follow, stop_distance=stop_distance, max_extra_tf=max_extra_tf)
       self.lead_gap_margins[:,lead_index] = state.margins(
         level=carrot.leadAccelResponse, times=T_IDXS, ego_speeds=gap_v, lead_speeds=lead_xv[:,1], base_tf=t_follow,
-        lead_distances=physical_gaps, desired_distances=desired_distances, stop_distance=stop_distance)
+        lead_distances=physical_gaps, desired_distances=desired_distances, stop_distance=stop_distance,
+        max_extra_tf=max_extra_tf)
       comfort = self.lead_comfort_states[lead_index]
       comfort.update(enabled=eligible, track_id=lead.radarTrackId, dt=self.dt,
                      distance=lead.dRel if eligible else 0.0,

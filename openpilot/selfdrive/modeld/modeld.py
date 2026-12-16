@@ -210,12 +210,6 @@ def get_action_from_model(model_output: dict[str, np.ndarray], prev_action: log.
 class ModelState:
   prev_desire: np.ndarray  # for tracking the rising edge of the pulse
 
-  def __new__(cls, cam_w, cam_h, usbgpu, pkl_path=None, *, enable_shadow=True):
-    if not usbgpu:
-      from openpilot.selfdrive.modeld.cheddar_model import CheddarModelState
-      return CheddarModelState(cam_w, cam_h, pkl_path or modeld_pkl_path(False))
-    return super().__new__(cls)
-
   def __init__(self, cam_w: int, cam_h: int, usbgpu: bool, pkl_path=None, *, enable_shadow=True):
     input_devices = get_tg_input_devices(PROCESS_NAME, usbgpu)
     self.WARP_DEV, self.QUEUE_DEV = input_devices['WARP_DEV'], input_devices['QUEUE_DEV']
@@ -430,8 +424,9 @@ def main(demo=False):
   # A standby model must not spawn a separate experimental ONNX observer that
   # receives no live samples. Keep standby inference/warmup and fallback intact;
   # optional comparison remains available when internal inference starts active.
-  small_model = ModelState(vipc_client_main.width, vipc_client_main.height, False,
-                           enable_shadow=not usbgpu_model_loaded) if model is None or USBGPU else None
+  from openpilot.selfdrive.modeld.internal_model import load as load_internal
+  small_model = load_internal(vipc_client_main.width, vipc_client_main.height, ModelState,
+                              enable_shadow=not usbgpu_model_loaded) if model is None or USBGPU else None
   if usbgpu_model_loaded:
     from openpilot.selfdrive.modeld.internal_model_warmup import warm_internal_model_from_camera
     warm_internal_model_from_camera(small_model, vipc_client_main)
@@ -482,7 +477,8 @@ def main(demo=False):
       checkpoint = str(getattr(inner_model, "checkpoint", "") or "")
       backend = "USB+AMD"
     else:
-      model_name = type(inner_model).__name__
+      model_type = type(inner_model).__name__
+      model_name = "CD210" if model_type == "ModelState" else model_type
       checkpoint = str(getattr(inner_model, "checkpoint", "") or "")
       backend = str(getattr(inner_model, "WARP_DEV", "") or "INTERNAL")
     write_model_runtime_info({

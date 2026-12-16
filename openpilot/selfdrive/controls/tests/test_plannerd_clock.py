@@ -100,6 +100,7 @@ def run_planner_events(mocker, brand, configured_mode, radar_period_ms, *, stopp
     'StoppingLeadFilter': StoppingLeadFilter,
     'LaneDepartureWarning': mocker.Mock(),
     'CarrotPlanner': lambda: SimpleNamespace(mode='acc'),
+    'SignalModelShadow': mocker.Mock(),
     'effective_radar_track_mode': effective_radar_track_mode,
     'front_radar_distance_delay_s': front_radar_distance_delay_s,
     'messaging': SimpleNamespace(

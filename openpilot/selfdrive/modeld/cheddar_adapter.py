@@ -1,9 +1,9 @@
-"""Official double-buffered state management and transfers for the internal Scarab/Cheddar model."""
+"""Official state aliases and transfers for the internal Scarab model."""
 import pickle
 import numpy as np
 
 from openpilot.selfdrive.modeld.cheddar_runtime import CHECKPOINT, MODEL_SHA256, REVISION
-from openpilot.selfdrive.modeld.generic_model_runtime import GenericModelRuntime, host_input_layout, model_metadata
+from openpilot.selfdrive.modeld.generic_model_runtime import GenericModelRuntime, host_input_layout, input_view, model_metadata
 from openpilot.selfdrive.modeld.precompiled_artifact import prepare_jit
 
 
@@ -21,7 +21,6 @@ class CheddarAdapter(GenericModelRuntime):
     if self.checkpoint != CHECKPOINT or self.count != 2580:
       raise ValueError('internal model output contract mismatch')
     self.specs = bundle['input_specs']
-    self.output_specs = bundle['output_specs']
     expected = {'state_img_q': ((2, 5, 6, 128, 256), 'uint8'),
                 'state_desire_q': ((132, 1, 8), 'float32'), 'state_feat_q': ((128, 1, 512), 'float32')}
     if set(self.state_pairs) != set(expected) or any(
@@ -34,28 +33,11 @@ class CheddarAdapter(GenericModelRuntime):
     self.packed, self.views, self.frames_offset = host_input_layout(self.specs, self.frame_size, self.state_pairs)
     self.queues = {name: Tensor(np.zeros(shape, dtype=dtype), device=device).realize()
                    for name, (shape, dtype, device) in self.specs.items() if name in self.state_pairs}
-    # Separate output buffers for all outputs including next_state_* to avoid read/write aliasing (commaai e335ebf4c).
     self.outputs = {name: Tensor(np.zeros(shape, dtype=dtype), device=device).realize()
-                    for name, (shape, dtype, device) in self.output_specs.items()}
+                    for name, (shape, dtype, device) in bundle['output_specs'].items() if name not in self.state_pairs.values()}
+    for name, next_name in self.state_pairs.items():
+      state = self.queues[name]
+      self.outputs[next_name] = input_view(state._buffer(), state.shape, state.dtype)
     self.run_model = prepare_jit(bundle['run'])
     self.run_warp = prepare_jit(pickle.loads(bundle['warps'][(width, height)])['run'])
     self.compiled_copies = True
-
-  def reset_state(self):
-    from tinygrad import Device, Tensor
-    for name, next_name in self.state_pairs.items():
-      tensor = self.queues[name]
-      zeros = Tensor(np.zeros(tensor.shape, dtype=self.specs[name][1]), device='NPY')
-      tensor._buffer().copy_from(zeros._buffer())
-      out_tensor = self.outputs.get(next_name)
-      if out_tensor is not None:
-        out_zeros = Tensor(np.zeros(out_tensor.shape, dtype=self.output_specs[next_name][1]), device='NPY')
-        out_tensor._buffer().copy_from(out_zeros._buffer())
-    Device[self.device].synchronize()
-
-  def run(self):
-    result = super().run()
-    # Swap double-buffered recurrent state references without in-place aliasing during kernel execution.
-    for name, next_name in self.state_pairs.items():
-      self.queues[name], self.outputs[next_name] = self.outputs[next_name], self.queues[name]
-    return result

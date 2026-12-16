@@ -118,11 +118,19 @@ function createHarness() {
     "modalBody",
     "btnModalClose",
     "btnRefreshReports",
+    "modelHealthSection",
+    "modelHealthTitle",
+    "modelHealthSubtitle",
+    "modelHealthBadge",
+    "modelHealthBarFill",
+    "modelHealthMetrics",
+    "modelHealthSummary",
+    "modelHealthMeta",
   ];
   for (const id of ids) byId.set(id, makeNode("div", { id }));
   byId.get("reportModalBackdrop").hidden = true;
 
-  const tabs = [0, 1, 2].map((i) => {
+  const tabs = [0, 1, 2, 3].map((i) => {
     const t = makeNode("button", { class: "modal-tab" });
     t.dataset.tab = String(i);
     return t;
@@ -282,6 +290,62 @@ test("clicking report card opens 3-tab detail modal while delete button stays is
   // Close modal via top-right close button.
   byId.get("btnModalClose").dispatchEvent({ type: "click" });
   assert.equal(byId.get("reportModalBackdrop").hidden, true);
+});
+
+test("model health card renders live Scarab check and Tab 4 displays embedded health", () => {
+  const { ctx, byId, tabs } = createHarness();
+  ctx.renderModelHealth({
+    status: "PASS",
+    status_label: "정상 (PASS)",
+    summary_ko: "Scarab 정상 동작 · 평균 32.1ms / 최대 38.4ms · 50ms 초과 0회",
+    frames_total: 240,
+    frames_parked: 40,
+    frames_moving: 200,
+    exec_ms_mean: 32.1,
+    exec_ms_p95: 34.5,
+    exec_ms_max: 38.4,
+    over_50ms_count: 0,
+    odom_valid_pct: 100.0,
+    pose_valid_pct: 99.5,
+    non_finite_count: 0,
+    frame_drop_perc_max: 0.0,
+    updated_text: "2026-12-16 12:15:00",
+    runtime: {
+      model_name: "Scarab",
+      backend: "QCOM",
+      checkpoint_short: "22843c35…/1",
+      camera_label: "1928x1208",
+      worker_affinity: [7],
+      worker_priority: 54,
+    },
+  });
+  assert.equal(byId.get("modelHealthTitle").textContent, "주행 모델 자동 점검 (Scarab · QCOM)");
+  assert.equal(byId.get("modelHealthBadge").textContent, "정상 (PASS)");
+  assert.ok(byId.get("modelHealthBadge").classList.contains("pill--grade-a"));
+  assert.match(byId.get("modelHealthMetrics").textContent, /32\.1 \/ 34\.5 ms/);
+
+  ctx.openReportModal({
+    report_id: "20261216_121500",
+    score: 94,
+    grade: "S",
+    model_health: {
+      status: "PASS",
+      status_label: "정상 (PASS)",
+      summary_ko: "Scarab 정상 동작",
+      frames_total: 120,
+      exec_ms_mean: 31.8,
+      exec_ms_p95: 34.0,
+      exec_ms_max: 37.2,
+      over_50ms_count: 0,
+      odom_valid_pct: 100.0,
+      pose_valid_pct: 100.0,
+      non_finite_count: 0,
+      runtime: { model_name: "Scarab", backend: "QCOM", checkpoint_short: "22843c35…/1", camera_label: "1928x1208" },
+    },
+  }, 3);
+  assert.equal(byId.get("modalPageTitle").textContent, "4. 주행 모델 자동 점검 (Scarab)");
+  assert.match(byId.get("modalBody").textContent, /31\.8 \/ 34\.0 ms/);
+  assert.equal(tabs[3].classList.contains("is-active"), true);
 });
 
 test("modal uses top-anchored fixed-height layout without footer navigation buttons", () => {

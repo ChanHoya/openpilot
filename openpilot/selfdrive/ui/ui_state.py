@@ -44,6 +44,8 @@ class UIState:
     self.sm = messaging.SubMaster(
       [
         "modelV2",
+        "cameraOdometry",
+        "livePose",
         "controlsState",
         "onroadEvents",
         "liveCalibration",

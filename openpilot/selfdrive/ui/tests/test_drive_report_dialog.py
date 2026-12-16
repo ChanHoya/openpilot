@@ -497,3 +497,86 @@ def test_mini_hud_renders_across_ar_3d_and_vr_modes(mock_raylib, monkeypatch):
   assert rendered_modes == [0, 1, 2]
 
 
+def test_dialog_renders_tab4_model_health_without_overlap_and_road_view_tracks_model_v2(tmp_path, mock_raylib, monkeypatch):
+  from openpilot.selfdrive.carrot.model_health import ModelHealthStore, ModelHealthTracker, write_model_runtime_info
+
+  write_model_runtime_info({
+    "model_name": "Scarab",
+    "checkpoint": "22843c35-4236-4971-bc3b-934fb0cddfc2/40960/b387361f-2abe-4fd3-b341-2f920dcd4aea/1",
+    "backend": "QCOM",
+    "camera_size": [1928, 1208],
+    "worker_affinity": [7],
+    "worker_priority": 54,
+    "started_ts": 100.0,
+  }, base_dir=tmp_path)
+
+  health_store = ModelHealthStore(base_dir=tmp_path)
+  health_tracker = ModelHealthTracker(store=health_store, min_pass_frames=5)
+  for i in range(6):
+    snap = health_tracker.update(
+      float(i),
+      NS(modelExecutionTime=0.032, frameDropPerc=0.0, action=NS(desiredCurvature=0.001, desiredAcceleration=0.1)),
+      odom_valid=True,
+      live_pose=NS(inputsOK=True, sensorsOK=True, posenetOK=True),
+      pose_valid=True,
+      gear="park",
+      wall_t=200.0 + i,
+    )
+  health_store.save_health(snap)
+
+  # Even with zero saved trip reports, opening Dialog and clicking Tab 4 works cleanly
+  dialog = DriveReportDialog(None, store=DriveReportStore(base_dir=tmp_path), model_health_store=health_store, initial_history=True)
+  dialog._render(rl.Rectangle(0, 0, 2160, 1080))
+  tab4 = dialog._tab_rects[3]
+  assert tab4.y + tab4.height < dialog._btn_history.y
+
+  dialog._handle_mouse_release(MousePos(tab4.x + 10, tab4.y + 10))
+  assert dialog.history_mode is False
+  assert dialog.page == 3
+
+  mock_raylib.labels.clear()
+  dialog._render(rl.Rectangle(0, 0, 2160, 1080))
+  texts_p4 = [t for _, t in mock_raylib.labels]
+  assert any("Scarab · QCOM  자동 진단" in t for t in texts_p4)
+  assert any("정상 (PASS)" in t for t in texts_p4)
+  assert any("평균 32.0ms" in t for t in texts_p4)
+
+  # Verify AugmentedRoadView._update_model_health processes live modelV2 and embeds model_health into trip reports
+  view = augmented_road_view.AugmentedRoadView.__new__(augmented_road_view.AugmentedRoadView)
+  view.close = lambda: None
+  view._drive_report_store = DriveReportStore(base_dir=tmp_path)
+  view._drive_report_tracker = DriveReportTracker(min_distance_m=300.0, min_duration_s=60.0)
+  view._model_health_store = health_store
+  view._model_health_tracker = ModelHealthTracker(store=health_store, min_pass_frames=2)
+  view._last_model_health_frame = -1
+  view._last_model_health_save_t = 0.0
+  view._drive_report_dialog = None
+
+  class FakeSM(dict):
+    def __init__(self):
+      super().__init__({
+        "modelV2": NS(modelExecutionTime=0.031, frameDropPerc=0.0, action=NS(desiredCurvature=0.0, desiredAcceleration=0.0)),
+        "cameraOdometry": NS(),
+        "livePose": NS(inputsOK=True, sensorsOK=True, posenetOK=True),
+        "carState": NS(gearShifter="park"),
+      })
+      self.valid = {"modelV2": True, "cameraOdometry": True, "livePose": True, "carState": True}
+      self.updated = {"modelV2": True}
+      self.seen = {"modelV2": True, "cameraOdometry": True, "livePose": True}
+      self.recv_frame = {"modelV2": 10}
+
+  sm = FakeSM()
+  monkeypatch.setattr(ui_state, "started", True)
+  monkeypatch.setattr(ui_state, "sm", sm)
+  for f in (10, 11, 12):
+    sm.recv_frame["modelV2"] = f
+    view._update_model_health()
+  assert view._model_health_tracker.frames_total == 3
+  assert view._model_health_tracker.snapshot()["status"] == "PASS"
+
+  monkeypatch.setattr(gui_app, "push_widget", lambda w: None)
+  view._save_drive_report({"report_id": "20261216_120000", "ended_at": 100.0, "score": 95, "grade": "S"}, show_dialog=False)
+  saved = view._drive_report_store.get_report("20261216_120000")
+  assert saved is not None and saved["model_health"]["status"] == "PASS"
+
+

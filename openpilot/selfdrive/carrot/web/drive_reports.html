@@ -644,7 +644,7 @@
       }
       .modal-tabs {
         display: grid;
-        grid-template-columns: repeat(3, minmax(0, 1fr));
+        grid-template-columns: repeat(2, minmax(0, 1fr));
         gap: 6px;
       }
       .modal-tab {
@@ -676,6 +676,24 @@
     </header>
 
     <div id="statusBanner" class="status-banner" role="status" aria-live="polite" hidden></div>
+
+    <section id="modelHealthSection" class="card" aria-label="주행 모델 자동 점검">
+      <header class="card-header">
+        <div>
+          <h3 id="modelHealthTitle">주행 모델 자동 점검 (Scarab)</h3>
+          <div id="modelHealthSubtitle" class="hint">ONROAD 진입 시 20Hz 추론 시간과 출력 정상 여부를 자동 점검합니다.</div>
+        </div>
+        <span id="modelHealthBadge" class="pill pill--grade-b">대기 중</span>
+      </header>
+      <div class="ratio-bar" aria-label="50ms 추론 예산 게이지">
+        <div id="modelHealthBarFill" class="ratio-seg--auto" style="width: 0%;"></div>
+      </div>
+      <div id="modelHealthMetrics" class="metrics-grid"></div>
+      <div class="sub-row">
+        <span id="modelHealthSummary">추론 샘플 대기 중</span>
+        <span id="modelHealthMeta">체크포인트 -</span>
+      </div>
+    </section>
 
     <section class="reports-toolbar" aria-label="저장된 주행 리포트 관리">
       <h2>저장된 주행 품질 리포트 (<span id="reportCount">0</span>건)</h2>
@@ -716,21 +734,28 @@
               <span>1. 제어 비율</span>
               <span class="modal-tab-badge">비율·시간</span>
             </span>
-            <span class="modal-tab-sub">페이지 1 / 3</span>
+            <span class="modal-tab-sub">페이지 1 / 4</span>
           </button>
           <button class="modal-tab" type="button" role="tab" aria-selected="false" data-tab="1">
             <span class="modal-tab-top">
               <span>2. 속도·승차감</span>
               <span class="modal-tab-badge">품질점수</span>
             </span>
-            <span class="modal-tab-sub">페이지 2 / 3</span>
+            <span class="modal-tab-sub">페이지 2 / 4</span>
           </button>
           <button class="modal-tab" type="button" role="tab" aria-selected="false" data-tab="2">
             <span class="modal-tab-top">
               <span>3. 급정거·저장</span>
               <span class="modal-tab-badge">저장기록</span>
             </span>
-            <span class="modal-tab-sub">페이지 3 / 3</span>
+            <span class="modal-tab-sub">페이지 3 / 4</span>
+          </button>
+          <button class="modal-tab" type="button" role="tab" aria-selected="false" data-tab="3">
+            <span class="modal-tab-top">
+              <span>4. 모델 진단</span>
+              <span class="modal-tab-badge">Scarab</span>
+            </span>
+            <span class="modal-tab-sub">페이지 4 / 4</span>
           </button>
         </div>
       </aside>
@@ -768,6 +793,13 @@
     const modalBodyEl = document.getElementById("modalBody");
     const modalTabButtons = Array.from(document.querySelectorAll(".modal-tab"));
     const btnModalCloseEl = document.getElementById("btnModalClose");
+    const modelHealthTitleEl = document.getElementById("modelHealthTitle");
+    const modelHealthSubtitleEl = document.getElementById("modelHealthSubtitle");
+    const modelHealthBadgeEl = document.getElementById("modelHealthBadge");
+    const modelHealthBarFillEl = document.getElementById("modelHealthBarFill");
+    const modelHealthMetricsEl = document.getElementById("modelHealthMetrics");
+    const modelHealthSummaryEl = document.getElementById("modelHealthSummary");
+    const modelHealthMetaEl = document.getElementById("modelHealthMeta");
 
     const CTRL_ICONS = {
       auto: "/shared-assets/icons/drive_report_auto.png",
@@ -780,6 +812,7 @@
       "1. 자동주행 vs 수동 제어 비율",
       "2. 주행 속도 및 승차감 품질",
       "3. 급정거 분석 · 로컬 저장",
+      "4. 주행 모델 자동 점검 (Scarab)",
     ];
 
     const SCORE_RING_CIRC = 2 * Math.PI * 42;
@@ -1103,9 +1136,106 @@
       return frag;
     }
 
+    function getHealthTone(status) {
+      const s = String(status || "").trim().toUpperCase();
+      if (s === "PASS") return "grade-a";
+      if (s === "FAIL") return "grade-c";
+      return "grade-b";
+    }
+
+    function renderModelHealth(health) {
+      if (!health || typeof health !== "object") return;
+      const rt = health.runtime || {};
+      const status = String(health.status || "WAIT").toUpperCase();
+      const tone = getHealthTone(status);
+      const modelName = rt.model_name || "Scarab";
+      const backend = rt.backend || "-";
+      const ckptShort = rt.checkpoint_short || "-";
+      const frames = Number(health.frames_total || 0);
+      const meanMs = Number(health.exec_ms_mean || 0);
+      const p95Ms = Number(health.exec_ms_p95 || 0);
+      const maxMs = Number(health.exec_ms_max || 0);
+      const over50 = Number(health.over_50ms_count || 0);
+      const dropMax = Number(health.frame_drop_perc_max || 0);
+      const odomPct = Number(health.odom_valid_pct ?? 100);
+      const posePct = Number(health.pose_valid_pct ?? 100);
+      const nonFinite = Number(health.non_finite_count || 0);
+
+      modelHealthTitleEl.textContent = `주행 모델 자동 점검 (${modelName} · ${backend})`;
+      modelHealthSubtitleEl.textContent = `체크포인트 ${ckptShort} · 누적 ${frames}프레임 (주차 ${Number(health.frames_parked || 0)} / 주행 ${Number(health.frames_moving || 0)})`;
+      modelHealthBadgeEl.className = `pill pill--${tone}`;
+      modelHealthBadgeEl.textContent = health.status_label || status;
+
+      const fillPct = frames > 0 ? Math.max(4, Math.min(100, (p95Ms / 60) * 100)) : 0;
+      modelHealthBarFillEl.className = tone === "grade-a" ? "ratio-seg--auto" : (tone === "grade-c" ? "ratio-seg--steer" : "ratio-seg--pedal");
+      modelHealthBarFillEl.style.width = `${fillPct.toFixed(1)}%`;
+      modelHealthBarFillEl.style.background = getGradeColor(tone);
+
+      modelHealthMetricsEl.innerHTML = "";
+      modelHealthMetricsEl.append(
+        makeMetricBox("metric-box--auto", "추론 평균 / p95", frames > 0 ? `${meanMs.toFixed(1)} / ${p95Ms.toFixed(1)} ms` : "대기 중"),
+        makeMetricBox("metric-box--steer", "50ms 초과 · 최대", frames > 0 ? `${over50}회 (${maxMs.toFixed(1)}ms)` : "0회"),
+        makeMetricBox("metric-box--pedal", "Odometry / Pose", `${odomPct.toFixed(1)}% / ${posePct.toFixed(1)}%`),
+        makeMetricBox("metric-box--auto", "유한성 · 드롭 최대", `${nonFinite === 0 ? "정상" : `오류 ${nonFinite}회`} · ${dropMax.toFixed(1)}%`),
+      );
+
+      modelHealthSummaryEl.textContent = health.summary_ko || "추론 샘플 대기 중";
+      const aff = Array.isArray(rt.worker_affinity) && rt.worker_affinity.length ? `Core ${rt.worker_affinity.join(",")}` : "Core -";
+      const prio = rt.worker_priority !== null && rt.worker_priority !== undefined ? `FIFO ${rt.worker_priority}` : "FIFO -";
+      modelHealthMetaEl.textContent = `카메라 ${rt.camera_label || "-"} · ${aff} · ${prio} · 갱신 ${health.updated_text || "-"}`;
+    }
+
+    function buildModalModelHealthPage(report) {
+      const frag = document.createDocumentFragment();
+      const health = report?.model_health;
+      if (!health || typeof health !== "object") {
+        const emptyCard = el("section", "modal-panel");
+        emptyCard.append(
+          el("h3", "modal-panel-title", "주행 모델 자동 점검 데이터 없음"),
+          el("div", "hint", "이 리포트에는 모델 진단 데이터가 기록되지 않았습니다. 상단 실시간 자동 점검 카드에서 최신 상태를 확인할 수 있습니다."),
+        );
+        frag.appendChild(emptyCard);
+        return frag;
+      }
+
+      const rt = health.runtime || {};
+      const status = String(health.status || "WAIT").toUpperCase();
+      const tone = getHealthTone(status);
+
+      const banner = el("section", "modal-panel");
+      const bHead = el("div", "modal-panel-head");
+      bHead.append(
+        el("h3", "modal-panel-title", `${rt.model_name || "Scarab"} (${rt.backend || "-"}) 자동 점검 결과`),
+        el("span", `pill pill--${tone}`, health.status_label || status),
+      );
+      banner.append(
+        bHead,
+        el("div", "", health.summary_ko || ""),
+        el("div", "hint", `체크포인트 ${rt.checkpoint_short || "-"} · 누적 ${Number(health.frames_total || 0)}프레임 · 갱신 ${health.updated_text || "-"}`),
+      );
+      frag.appendChild(banner);
+
+      const grid = el("div", "modal-cards-2x2");
+      const cards = [
+        ["modal-ctrl-card--auto", "추론 평균 / p95", "20Hz 예산 < 50.0ms", `${Number(health.exec_ms_mean || 0).toFixed(1)} / ${Number(health.exec_ms_p95 || 0).toFixed(1)} ms`],
+        ["modal-ctrl-card--steer", "50ms 초과 · 최대", "프레임 예산 준수 여부", `${Number(health.over_50ms_count || 0)}회 · 최대 ${Number(health.exec_ms_max || 0).toFixed(1)} ms`],
+        ["modal-ctrl-card--gas", "Odometry / LivePose", "포즈 정합 정상률", `${Number(health.odom_valid_pct ?? 100).toFixed(1)}% / ${Number(health.pose_valid_pct ?? 100).toFixed(1)}%`],
+        ["modal-ctrl-card--brake", "출력 유한성 (NaN/Inf)", `카메라 ${rt.camera_label || "-"}`, Number(health.non_finite_count || 0) === 0 ? "정상 (오류 0회)" : `오류 ${Number(health.non_finite_count || 0)}회`],
+      ];
+      for (const [cls, title, desc, val] of cards) {
+        const card = el("div", "modal-ctrl-card " + cls);
+        const meta = el("div");
+        meta.append(el("div", "modal-ctrl-name", title), el("div", "modal-ctrl-desc", desc));
+        card.append(meta, el("div", "modal-ctrl-val", val));
+        grid.appendChild(card);
+      }
+      frag.appendChild(grid);
+      return frag;
+    }
+
     function renderModalPage(page) {
       if (!activeModalReport) return;
-      const safePage = Math.max(0, Math.min(2, Number(page || 0)));
+      const safePage = Math.max(0, Math.min(3, Number(page || 0)));
       activeModalPage = safePage;
 
       modalPageTitleEl.textContent = PAGE_TITLES[safePage];
@@ -1123,8 +1253,10 @@
         modalBodyEl.appendChild(buildModalControlsPage(activeModalReport));
       } else if (safePage === 1) {
         modalBodyEl.appendChild(buildModalSpeedPage(activeModalReport));
-      } else {
+      } else if (safePage === 2) {
         modalBodyEl.appendChild(buildModalHardBrakePage(activeModalReport));
+      } else {
+        modalBodyEl.appendChild(buildModalModelHealthPage(activeModalReport));
       }
       modalBodyEl.scrollTop = 0;
     }
@@ -1256,6 +1388,13 @@
       }
     }
 
+    async function loadModelHealth() {
+      const res = await apiJson("/api/model-health");
+      if (res.ok && res.data && res.data.health) {
+        renderModelHealth(res.data.health);
+      }
+    }
+
     async function loadReports() {
       const res = await apiJson("/api/drive-reports");
       if (res.ok) {
@@ -1278,14 +1417,23 @@
       } else if (e.key === "ArrowLeft" && activeModalPage > 0) {
         e.preventDefault();
         renderModalPage(activeModalPage - 1);
-      } else if (e.key === "ArrowRight" && activeModalPage < 2) {
+      } else if (e.key === "ArrowRight" && activeModalPage < 3) {
         e.preventDefault();
         renderModalPage(activeModalPage + 1);
       }
     });
 
-    document.getElementById("btnRefreshReports").addEventListener("click", loadReports);
+    document.getElementById("btnRefreshReports").addEventListener("click", () => {
+      loadModelHealth();
+      loadReports();
+    });
+    loadModelHealth();
     loadReports();
+    if (typeof setInterval === "function") {
+      setInterval(() => {
+        if (!document.hidden) loadModelHealth();
+      }, 5000);
+    }
   </script>
 </body>
 </html>

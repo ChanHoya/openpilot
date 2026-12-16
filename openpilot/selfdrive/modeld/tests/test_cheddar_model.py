@@ -154,3 +154,73 @@ def test_venus_frame_uses_only_image_planes_not_kernel_padding():
   np.testing.assert_array_equal(destination, source[:destination.size])
 
 
+def test_cheddar_adapter_swaps_double_buffered_states_and_zeros_both_on_reset():
+  from types import SimpleNamespace as NS
+  from openpilot.selfdrive.modeld.cheddar_adapter import CheddarAdapter
+  from openpilot.selfdrive.modeld.generic_model_runtime import GenericModelRuntime
+
+  adapter = object.__new__(CheddarAdapter)
+  adapter.device = 'CPU'
+  adapter.state_pairs = {'state_img_q': 'next_state_img_q', 'state_feat_q': 'next_state_feat_q'}
+  adapter.specs = {'state_img_q': ((2,), 'uint8', 'CPU'), 'state_feat_q': ((2,), 'float32', 'CPU')}
+  adapter.output_specs = {'next_state_img_q': ((2,), 'uint8', 'CPU'), 'next_state_feat_q': ((2,), 'float32', 'CPU')}
+
+  class FakeBuf:
+    def __init__(self, arr):
+      self.arr = arr
+
+    def copy_from(self, other):
+      self.arr[:] = other.arr
+
+  class FakeTensor:
+    def __init__(self, shape, dtype):
+      self.shape = shape
+      self.dtype = np.dtype(dtype)
+      self.data = np.zeros(shape, dtype=self.dtype)
+
+    def _buffer(self):
+      return FakeBuf(self.data)
+
+  q_img = FakeTensor((2,), np.uint8)
+  q_feat = FakeTensor((2,), np.float32)
+  out_img = FakeTensor((2,), np.uint8)
+  out_feat = FakeTensor((2,), np.float32)
+  out_img.data[:] = 7
+  out_feat.data[:] = 3.5
+
+  adapter.queues = {'state_img_q': q_img, 'state_feat_q': q_feat}
+  adapter.outputs = {'next_state_img_q': out_img, 'next_state_feat_q': out_feat}
+
+  # Inject a fake GenericModelRuntime.run via monkeypatching the MRO target cleanly
+  orig_run = GenericModelRuntime.run
+  try:
+    GenericModelRuntime.run = lambda self: np.array([1.0, 2.0], dtype=np.float32)
+    res = adapter.run()
+  finally:
+    GenericModelRuntime.run = orig_run
+
+  np.testing.assert_array_equal(res, np.array([1.0, 2.0], dtype=np.float32))
+  assert adapter.queues['state_img_q'] is out_img
+  assert adapter.outputs['next_state_img_q'] is q_img
+  assert adapter.queues['state_feat_q'] is out_feat
+  assert adapter.outputs['next_state_feat_q'] is q_feat
+
+  # Reset with stubbed tinygrad module so both queues and outputs are cleared cleanly
+  import sys
+  old_tg = sys.modules.get('tinygrad')
+  sys.modules['tinygrad'] = NS(
+    Device={'CPU': NS(synchronize=lambda: None)},
+    Tensor=lambda arr, device='NPY': NS(_buffer=lambda: FakeBuf(np.asarray(arr))),
+  )
+  try:
+    adapter.reset_state()
+  finally:
+    if old_tg is None:
+      sys.modules.pop('tinygrad', None)
+    else:
+      sys.modules['tinygrad'] = old_tg
+
+  assert not q_img.data.any() and not out_img.data.any()
+  assert not q_feat.data.any() and not out_feat.data.any()
+
+

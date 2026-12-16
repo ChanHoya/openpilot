@@ -16,6 +16,7 @@ from openpilot.selfdrive.carrot.drive_report import (
   format_duration_ko,
   normalize_gear_shifter,
 )
+from openpilot.selfdrive.carrot.model_health import ModelHealthStore, default_model_health, short_checkpoint
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.ui.lib.application import (
   FontWeight,
@@ -64,13 +65,37 @@ PAGE_TITLES = (
   "1. 자동주행 vs 수동 제어 비율",
   "2. 주행 속도 및 승차감 품질",
   "3. 급정거 분석 · 로컬 저장",
+  "4. 주행 모델 자동 점검 (Scarab)",
 )
 
 NAV_TABS = (
   ("1. 제어 비율", "비율·시간"),
   ("2. 속도·승차감", "품질점수"),
   ("3. 급정거·저장", "저장기록"),
+  ("4. 모델 진단", "Scarab"),
 )
+
+
+def _health_status_color(status: str) -> rl.Color:
+  s = str(status or "").upper()
+  if s == "PASS":
+    return COLOR_AUTO
+  if s == "WARN":
+    return COLOR_STEER
+  if s == "FAIL":
+    return COLOR_DANGER
+  if s == "CHECKING":
+    return COLOR_PEDAL_LIGHT
+  return TEXT_MUTED
+
+
+def _health_badge_text(status: str) -> str:
+  s = str(status or "").upper()
+  if s in ("PASS", "WARN", "FAIL"):
+    return s
+  if s == "CHECKING":
+    return "점검중"
+  return "Scarab"
 
 
 def _score_color(score: int) -> rl.Color:
@@ -237,7 +262,7 @@ class DriveReportMiniHud:
 
 
 class DriveReportDialog(Widget):
-  """No-scroll 3-page widescreen (2160x1080) driving quality report modal + saved history browser."""
+  """No-scroll 4-page widescreen (2160x1080) driving quality & model diagnostic modal + saved history browser."""
 
   def __init__(
     self,
@@ -245,9 +270,13 @@ class DriveReportDialog(Widget):
     on_close: Callable[[], None] | None = None,
     store: DriveReportStore | None = None,
     initial_history: bool = False,
+    model_health_store: ModelHealthStore | None = None,
   ):
     super().__init__()
     self._store = store if store is not None else DriveReportStore()
+    self._model_health_store = (
+      model_health_store if model_health_store is not None else ModelHealthStore(base_dir=self._store.base_dir)
+    )
     self._report: dict[str, Any] = dict(report or {})
     self._on_close = on_close
     self._page = 0
@@ -256,6 +285,8 @@ class DriveReportDialog(Widget):
     self._history_page = 0
     self._history_entries: list[dict[str, Any]] = []
     self._history_row_rects: list[tuple[rl.Rectangle, str]] = []
+    self._cached_model_health: dict[str, Any] | None = None
+    self._cached_model_health_t: float = 0.0
     self._refresh_history()
 
     if not self._report and self._history_entries:
@@ -264,7 +295,7 @@ class DriveReportDialog(Widget):
       if loaded is not None:
         self._report = loaded
 
-    self._tab_rects: list[rl.Rectangle] = [rl.Rectangle(0, 0, 0, 0) for _ in range(3)]
+    self._tab_rects: list[rl.Rectangle] = [rl.Rectangle(0, 0, 0, 0) for _ in range(len(NAV_TABS))]
     self._btn_history = rl.Rectangle(0, 0, 0, 0)
     self._btn_page3_history = rl.Rectangle(0, 0, 0, 0)
     self._btn_close_x = rl.Rectangle(0, 0, 0, 0)
@@ -315,9 +346,24 @@ class DriveReportDialog(Widget):
     self._page = 0
     return True
 
+  def _get_model_health(self) -> dict[str, Any]:
+    embedded = self._report.get("model_health")
+    if isinstance(embedded, dict) and embedded.get("frames_total", 0) > 0:
+      return embedded
+    now = time.monotonic()
+    if self._cached_model_health is not None and (now - self._cached_model_health_t) < 1.0:
+      return self._cached_model_health
+    try:
+      loaded = self._model_health_store.load_health()
+    except Exception:
+      loaded = default_model_health()
+    self._cached_model_health = loaded
+    self._cached_model_health_t = now
+    return loaded
+
   def set_page(self, idx: int) -> None:
     self._history_mode = False
-    self._page = max(0, min(2, int(idx)))
+    self._page = max(0, min(len(NAV_TABS) - 1, int(idx)))
 
   def next_page(self) -> None:
     if self._history_mode:
@@ -536,10 +582,12 @@ class DriveReportDialog(Widget):
       TextAlignment.LEFT,
     )
 
-    # 3 Vertical Page Tabs
-    tab_y = rail.y + 366.0 * s
-    tab_h = 108.0 * s
-    tab_gap = 14.0 * s
+    # 4 Vertical Page Tabs (360..812 inside 940px panel height, leaving >=32px gap above history button)
+    health_snap = self._get_model_health()
+    health_badge = _health_badge_text(str(health_snap.get("status") or ""))
+    tab_y = rail.y + 360.0 * s
+    tab_h = 104.0 * s
+    tab_gap = 12.0 * s
     for idx, (title, sub) in enumerate(NAV_TABS):
       y = tab_y + idx * (tab_h + tab_gap)
       rect = rl.Rectangle(rx, y, rw, tab_h)
@@ -550,27 +598,34 @@ class DriveReportDialog(Widget):
       rl.draw_rectangle_rounded(rect, 0.16, 8, fill)
       rl.draw_rectangle_rounded_lines_ex(rect, 0.16, 8, max(1.0, 2.0 * s if active else 1.5 * s), border)
 
+      badge_txt = health_badge if idx == 3 else sub
+      badge_col = (
+        rl.Color(219, 234, 254, 255)
+        if active
+        else (_health_status_color(str(health_snap.get("status") or "")) if idx == 3 and health_badge in ("PASS", "WARN", "FAIL", "점검중") else TEXT_DIM)
+      )
+
       gui_label(
-        rl.Rectangle(rect.x + 20.0 * s, rect.y + 14.0 * s, rect.width - 156.0 * s, 44.0 * s),
+        rl.Rectangle(rect.x + 20.0 * s, rect.y + 12.0 * s, rect.width - 156.0 * s, 42.0 * s),
         title,
-        int(31 * s),
+        int(30 * s),
         rl.WHITE if active else TEXT_PRIMARY,
         FontWeight.BOLD,
         TextAlignment.LEFT,
       )
       gui_label(
-        rl.Rectangle(rect.x + 20.0 * s, rect.y + 60.0 * s, rect.width - 40.0 * s, 34.0 * s),
-        f"페이지 {idx + 1} / 3",
-        int(24 * s),
+        rl.Rectangle(rect.x + 20.0 * s, rect.y + 56.0 * s, rect.width - 40.0 * s, 34.0 * s),
+        f"페이지 {idx + 1} / {len(NAV_TABS)}",
+        int(23 * s),
         rl.Color(219, 234, 254, 255) if active else TEXT_MUTED,
         FontWeight.NORMAL,
         TextAlignment.LEFT,
       )
       gui_label(
-        rl.Rectangle(rect.x + rect.width - 148.0 * s, rect.y + 16.0 * s, 128.0 * s, 40.0 * s),
-        sub,
+        rl.Rectangle(rect.x + rect.width - 148.0 * s, rect.y + 14.0 * s, 128.0 * s, 40.0 * s),
+        badge_txt,
         int(24 * s),
-        rl.Color(219, 234, 254, 255) if active else TEXT_DIM,
+        badge_col,
         FontWeight.SEMI_BOLD,
         TextAlignment.RIGHT,
       )
@@ -649,9 +704,11 @@ class DriveReportDialog(Widget):
         self._render_page_controls(body, s)
       elif self._page == 1:
         self._render_page_speed(body, s)
-      else:
+      elif self._page == 2:
         self._render_page_hard_brake(body, s)
-      total_pages = 3
+      else:
+        self._render_page_model_health(body, s)
+      total_pages = len(NAV_TABS)
       cur_page = self._page
 
     # Footer navigation bar
@@ -1232,3 +1289,222 @@ class DriveReportDialog(Widget):
       FontWeight.BOLD,
       TextAlignment.CENTER,
     )
+
+  def _render_page_model_health(self, body: rl.Rectangle, s: float) -> None:
+    health = self._get_model_health()
+    rt = health.get("runtime") or {}
+    status = str(health.get("status") or "WAIT").upper()
+    status_label = str(health.get("status_label") or "대기 중")
+    status_col = _health_status_color(status)
+
+    model_name = str(rt.get("model_name") or "Scarab")
+    backend = str(rt.get("backend") or "-")
+    ckpt_short = str(rt.get("checkpoint_short") or short_checkpoint(rt.get("checkpoint")))
+    cam_label = str(rt.get("camera_label") or "-")
+    affinity = rt.get("worker_affinity") or []
+    affinity_txt = ",".join(str(c) for c in affinity) if affinity else "-"
+    prio = rt.get("worker_priority")
+    prio_txt = f"FIFO {prio}" if prio is not None else "-"
+
+    frames_total = int(health.get("frames_total") or 0)
+    frames_parked = int(health.get("frames_parked") or 0)
+    frames_moving = int(health.get("frames_moving") or 0)
+    exec_latest = float(health.get("exec_ms_latest") or 0.0)
+    exec_mean = float(health.get("exec_ms_mean") or 0.0)
+    exec_p95 = float(health.get("exec_ms_p95") or 0.0)
+    exec_max = float(health.get("exec_ms_max") or 0.0)
+    over_50ms = int(health.get("over_50ms_count") or 0)
+    drop_max = float(health.get("frame_drop_perc_max") or 0.0)
+    odom_tot = int(health.get("odom_frames") or 0)
+    odom_ok = int(health.get("odom_valid_count") or 0)
+    odom_pct = float(health.get("odom_valid_pct") if odom_tot > 0 else 100.0)
+    pose_tot = int(health.get("pose_frames") or 0)
+    pose_ok = int(health.get("pose_valid_count") or 0)
+    pose_pct = float(health.get("pose_valid_pct") if pose_tot > 0 else 100.0)
+    non_finite = int(health.get("non_finite_count") or 0)
+    updated_txt = str(health.get("updated_text") or "-")
+    summary_ko = str(health.get("summary_ko") or "")
+
+    # 1) Top Status Banner Card
+    gap = 18.0 * s
+    banner_h = 150.0 * s
+    banner = rl.Rectangle(body.x, body.y, body.width, banner_h)
+    rl.draw_rectangle_rounded(banner, 0.08, 10, BG_CARD)
+    rl.draw_rectangle_rounded_lines_ex(banner, 0.08, 10, max(1.0, 2.0 * s), status_col if status in ("PASS", "WARN", "FAIL") else BORDER_SUBTLE)
+
+    pill_w = 244.0 * s
+    pill_h = 70.0 * s
+    pill = rl.Rectangle(banner.x + banner.width - pill_w - 26.0 * s, banner.y + 22.0 * s, pill_w, pill_h)
+    rl.draw_rectangle_rounded(pill, 0.3, 8, BG_RAIL)
+    rl.draw_rectangle_rounded_lines_ex(pill, 0.3, 8, max(1.0, 2.0 * s), status_col)
+    gui_label(pill, status_label, int(30 * s), status_col, FontWeight.BOLD, TextAlignment.CENTER)
+
+    bx = banner.x + 26.0 * s
+    bw = banner.width - pill_w - 72.0 * s
+    gui_label(
+      rl.Rectangle(bx, banner.y + 18.0 * s, bw, 44.0 * s),
+      f"{model_name} · {backend}  자동 진단",
+      int(36 * s),
+      TEXT_PRIMARY,
+      FontWeight.BOLD,
+      TextAlignment.LEFT,
+    )
+    gui_label(
+      rl.Rectangle(bx, banner.y + 66.0 * s, bw, 36.0 * s),
+      summary_ko,
+      int(26 * s),
+      status_col if status != "WAIT" else TEXT_MUTED,
+      FontWeight.SEMI_BOLD,
+      TextAlignment.LEFT,
+    )
+    gui_label(
+      rl.Rectangle(bx, banner.y + 106.0 * s, banner.width - 52.0 * s, 32.0 * s),
+      f"체크포인트 {ckpt_short} · 누적 {frames_total}프레임 (주차 {frames_parked} / 주행 {frames_moving}) · 갱신 {updated_txt}",
+      int(23 * s),
+      TEXT_MUTED,
+      FontWeight.MEDIUM,
+      TextAlignment.LEFT,
+    )
+
+    # 2) Middle 50ms Budget Gauge Card
+    gauge_y = body.y + banner_h + gap
+    gauge_h = 152.0 * s
+    gauge = rl.Rectangle(body.x, gauge_y, body.width, gauge_h)
+    rl.draw_rectangle_rounded(gauge, 0.08, 10, BG_CARD)
+    rl.draw_rectangle_rounded_lines_ex(gauge, 0.08, 10, max(1.0, 1.5 * s), BORDER_SUBTLE)
+
+    gx = gauge.x + 26.0 * s
+    gw = gauge.width - 52.0 * s
+    gui_label(
+      rl.Rectangle(gx, gauge.y + 16.0 * s, 560.0 * s, 40.0 * s),
+      "추론 시간 (20Hz 예산 50.0ms)",
+      int(32 * s),
+      TEXT_PRIMARY,
+      FontWeight.BOLD,
+      TextAlignment.LEFT,
+    )
+    timing_col = COLOR_DANGER if (frames_total >= 20 and exec_p95 >= 50.0) else (COLOR_STEER if (over_50ms > 0 or exec_mean >= 40.0) else COLOR_AUTO)
+    if frames_total == 0:
+      timing_col = TEXT_MUTED
+    gui_label(
+      rl.Rectangle(gauge.x + 560.0 * s, gauge.y + 16.0 * s, gauge.width - 586.0 * s, 42.0 * s),
+      f"평균 {exec_mean:.1f}ms · p95 {exec_p95:.1f}ms · 최대 {exec_max:.1f}ms",
+      int(31 * s),
+      timing_col,
+      FontWeight.BOLD,
+      TextAlignment.RIGHT,
+    )
+
+    track = rl.Rectangle(gx, gauge.y + 68.0 * s, gw, 28.0 * s)
+    rl.draw_rectangle_rounded(track, 0.5, 8, BG_RAIL)
+    if frames_total > 0:
+      fill_ratio = max(0.03, min(1.0, exec_p95 / 60.0))
+      rl.draw_rectangle_rounded(rl.Rectangle(track.x, track.y, track.width * fill_ratio, track.height), 0.5, 8, timing_col)
+    # 50ms budget tick marker at 50/60
+    budget_x = track.x + track.width * (50.0 / 60.0)
+    rl.draw_line_ex(
+      rl.Vector2(budget_x, track.y - 6.0 * s),
+      rl.Vector2(budget_x, track.y + track.height + 6.0 * s),
+      max(2.0, 3.0 * s),
+      COLOR_STEER,
+    )
+
+    gui_label(
+      rl.Rectangle(gx, gauge.y + 106.0 * s, gw, 34.0 * s),
+      f"최신 {exec_latest:.1f}ms · 50ms 초과 {over_50ms}회 · 카메라 드롭 최대 {drop_max:.1f}% (노란선 = 50.0ms 한계)",
+      int(24 * s),
+      TEXT_MUTED,
+      FontWeight.MEDIUM,
+      TextAlignment.LEFT,
+    )
+
+    # 3) Bottom 2x2 Diagnostic Cards
+    grid_y = gauge_y + gauge_h + gap
+    grid_h = body.height - (banner_h + gauge_h + 2.0 * gap)
+    gap_x = 24.0 * s
+    gap_y = 16.0 * s
+    card_w = (body.width - gap_x) / 2.0
+    card_h = (grid_h - gap_y) / 2.0
+
+    cards = (
+      (
+        "추론 안정성",
+        "20Hz 실시간 예산 준수",
+        f"{exec_mean:.1f} / {exec_p95:.1f} ms" if frames_total else "대기 중",
+        f"50ms 초과 {over_50ms}회 · 최대 {exec_max:.1f}ms",
+        timing_col,
+      ),
+      (
+        "Odometry & LivePose",
+        "주행 포즈·카메라 정합도",
+        f"{odom_pct:.1f}% / {pose_pct:.1f}%" if (odom_tot or pose_tot) else "미수신",
+        f"Odom {odom_ok}/{odom_tot} · Pose {pose_ok}/{pose_tot}",
+        COLOR_AUTO if (odom_pct >= 98.0 and pose_pct >= 95.0) else COLOR_STEER,
+      ),
+      (
+        "출력 유한성 (NaN/Inf)",
+        "추론·행동 벡터 이상 여부",
+        "정상 (오류 0회)" if non_finite == 0 else f"오류 {non_finite}회",
+        f"드롭 최대 {drop_max:.1f}% · 누적 {frames_total}프레임",
+        COLOR_AUTO if non_finite == 0 else COLOR_DANGER,
+      ),
+      (
+        "모델 · 워커 환경",
+        "격리 런타임 및 실시간 스레드",
+        f"{model_name} ({backend})",
+        f"카메라 {cam_label} · Core {affinity_txt} · {prio_txt}",
+        COLOR_PEDAL_LIGHT,
+      ),
+    )
+
+    for idx, (title, sub, val_txt, foot_txt, stripe_col) in enumerate(cards):
+      col_i = idx % 2
+      row_i = idx // 2
+      card = rl.Rectangle(
+        body.x + col_i * (card_w + gap_x),
+        grid_y + row_i * (card_h + gap_y),
+        card_w,
+        card_h,
+      )
+      rl.draw_rectangle_rounded(card, 0.1, 10, BG_CARD)
+      rl.draw_rectangle_rounded_lines_ex(card, 0.1, 10, max(1.0, 1.5 * s), BORDER_SUBTLE)
+      rl.draw_rectangle_rounded(
+        rl.Rectangle(card.x + 18.0 * s, card.y + 20.0 * s, 10.0 * s, card.height - 40.0 * s),
+        0.5,
+        6,
+        stripe_col,
+      )
+      tx = card.x + 44.0 * s
+      tw = card.width - 70.0 * s
+      gui_label(
+        rl.Rectangle(tx, card.y + 16.0 * s, tw * 0.55, 40.0 * s),
+        title,
+        int(32 * s),
+        TEXT_PRIMARY,
+        FontWeight.BOLD,
+        TextAlignment.LEFT,
+      )
+      gui_label(
+        rl.Rectangle(tx + tw * 0.45, card.y + 20.0 * s, tw * 0.55, 34.0 * s),
+        sub,
+        int(23 * s),
+        TEXT_MUTED,
+        FontWeight.NORMAL,
+        TextAlignment.RIGHT,
+      )
+      gui_label(
+        rl.Rectangle(tx, card.y + 68.0 * s, tw, 56.0 * s),
+        val_txt,
+        int(42 * s),
+        stripe_col if frames_total or idx == 3 else TEXT_MUTED,
+        FontWeight.BOLD,
+        TextAlignment.LEFT,
+      )
+      gui_label(
+        rl.Rectangle(tx, card.y + card.height - 46.0 * s, tw, 34.0 * s),
+        foot_txt,
+        int(24 * s),
+        TEXT_MUTED,
+        FontWeight.MEDIUM,
+        TextAlignment.LEFT,
+      )

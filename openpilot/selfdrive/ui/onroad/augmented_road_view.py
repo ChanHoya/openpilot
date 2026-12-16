@@ -16,6 +16,7 @@ from openpilot.selfdrive.ui.onroad.cameraview import CameraView
 from openpilot.selfdrive.ui.onroad.view_3d_button import View3dButton, VIEW_MODE_VR
 from openpilot.selfdrive.ui.onroad.view_vr_scene import draw_vr_background
 from openpilot.selfdrive.carrot.drive_report import DriveReportStore, DriveReportTracker, normalize_gear_shifter
+from openpilot.selfdrive.carrot.model_health import ModelHealthStore, ModelHealthTracker
 from openpilot.selfdrive.ui.onroad.drive_report_dialog import DriveReportDialog, DriveReportMiniHud
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.lib.text_draw import draw_text_ui_style
@@ -87,6 +88,10 @@ class AugmentedRoadView(CameraView):
     self._drive_report_mini_hud = DriveReportMiniHud()
     self._drive_report_dialog: DriveReportDialog | None = None
     self._last_drive_report_car_frame: int = -1
+    self._model_health_store = ModelHealthStore(base_dir=self._drive_report_store.base_dir)
+    self._model_health_tracker = ModelHealthTracker(store=self._model_health_store)
+    self._last_model_health_frame: int = -1
+    self._last_model_health_save_t: float = 0.0
     if hasattr(ui_state, "add_offroad_transition_callback"):
       ui_state.add_offroad_transition_callback(self._on_drive_report_offroad)
 
@@ -106,6 +111,7 @@ class AugmentedRoadView(CameraView):
     # plotMode 갱신(가끔 파일 읽기)은 drawTime 창 밖에서 — total을 오염시키지 않는다
     self._refresh_plot_mode(time.monotonic())
     self._update_drive_report()
+    self._update_model_health()
     # Only render when system is started to avoid invalid data access
     start_draw = time.monotonic()
     if not ui_state.started:
@@ -242,13 +248,32 @@ class AugmentedRoadView(CameraView):
       None,
       on_close=_on_dialog_close,
       store=self._drive_report_store,
+      model_health_store=getattr(self, "_model_health_store", None),
       initial_history=initial_history,
     )
     self._drive_report_dialog = dialog
     gui_app.push_widget(dialog)
 
+  def _flush_model_health(self, force: bool = False) -> dict | None:
+    tracker = getattr(self, "_model_health_tracker", None)
+    store = getattr(self, "_model_health_store", None)
+    if tracker is None:
+      return None
+    if not force and tracker.frames_total <= 0:
+      return None
+    snap = tracker.snapshot(time.time())
+    if store is not None and tracker.frames_total > 0:
+      store.save_health(snap)
+      self._last_model_health_save_t = time.monotonic()
+    return snap
+
   def _save_drive_report(self, report: dict, show_dialog: bool) -> None:
-    saved = self._drive_report_store.save_report(report)
+    payload = dict(report)
+    if "model_health" not in payload:
+      snap = self._flush_model_health(force=True)
+      if snap is not None:
+        payload["model_health"] = snap
+    saved = self._drive_report_store.save_report(payload)
     if show_dialog:
       dialog: DriveReportDialog | None = None
 
@@ -256,7 +281,12 @@ class AugmentedRoadView(CameraView):
         if self._drive_report_dialog is dialog:
           self._drive_report_dialog = None
 
-      dialog = DriveReportDialog(saved, on_close=_on_dialog_close, store=self._drive_report_store)
+      dialog = DriveReportDialog(
+        saved,
+        on_close=_on_dialog_close,
+        store=self._drive_report_store,
+        model_health_store=getattr(self, "_model_health_store", None),
+      )
       self._drive_report_dialog = dialog
       gui_app.push_widget(dialog)
 
@@ -264,9 +294,93 @@ class AugmentedRoadView(CameraView):
     if ui_state.started:
       return
     try:
+      self._flush_model_health(force=False)
+    except Exception:
+      pass
+    try:
       report = self._drive_report_tracker.finalize_if_eligible(time.time())
       if report is not None:
         self._save_drive_report(report, show_dialog=False)
+    except Exception:
+      pass
+
+  def _update_model_health(self) -> None:
+    try:
+      tracker = getattr(self, "_model_health_tracker", None)
+      if tracker is None or not ui_state.started:
+        return
+      sm = ui_state.sm
+      if sm is None or not isinstance(sm, dict) and not hasattr(sm, "recv_frame"):
+        return
+      recv_frame = getattr(sm, "recv_frame", None)
+      if not isinstance(recv_frame, dict):
+        return
+      valid_map = getattr(sm, "valid", None)
+      updated_map = getattr(sm, "updated", None)
+      seen_map = getattr(sm, "seen", None)
+
+      has_model = (isinstance(seen_map, dict) and seen_map.get("modelV2", False)) or (
+        isinstance(valid_map, dict) and valid_map.get("modelV2", False)
+      ) or ("modelV2" in recv_frame and int(recv_frame.get("modelV2", -1)) >= 0)
+      if not has_model:
+        return
+
+      model_frame = int(recv_frame.get("modelV2", -1))
+      is_updated = isinstance(updated_map, dict) and bool(updated_map.get("modelV2", False))
+      last_frame = getattr(self, "_last_model_health_frame", -1)
+      if model_frame == last_frame and not is_updated:
+        return
+      self._last_model_health_frame = model_frame
+
+      model_v2 = sm["modelV2"]
+      model_valid = bool(valid_map.get("modelV2", False)) if isinstance(valid_map, dict) else True
+
+      odom = None
+      odom_valid = None
+      if (isinstance(seen_map, dict) and seen_map.get("cameraOdometry", False)) or (
+        isinstance(valid_map, dict) and "cameraOdometry" in valid_map
+      ):
+        try:
+          odom = sm["cameraOdometry"]
+          odom_valid = bool(valid_map.get("cameraOdometry", False)) if isinstance(valid_map, dict) else True
+        except Exception:
+          odom = None
+
+      pose = None
+      pose_valid = None
+      if (isinstance(seen_map, dict) and seen_map.get("livePose", False)) or (
+        isinstance(valid_map, dict) and "livePose" in valid_map
+      ):
+        try:
+          pose = sm["livePose"]
+          pose_valid = bool(valid_map.get("livePose", False)) if isinstance(valid_map, dict) else True
+        except Exception:
+          pose = None
+
+      gear = "unknown"
+      if isinstance(valid_map, dict) and valid_map.get("carState", False):
+        try:
+          gear = getattr(sm["carState"], "gearShifter", "unknown")
+        except Exception:
+          gear = "unknown"
+
+      now_mono = time.monotonic()
+      snap = tracker.update(
+        now_mono,
+        model_v2,
+        model_valid=model_valid,
+        camera_odometry=odom,
+        odom_valid=odom_valid,
+        live_pose=pose,
+        pose_valid=pose_valid,
+        gear=gear,
+        wall_t=time.time(),
+      )
+      store = getattr(self, "_model_health_store", None)
+      last_save_t = float(getattr(self, "_last_model_health_save_t", 0.0) or 0.0)
+      if store is not None and (last_save_t <= 0.0 or (now_mono - last_save_t) >= 2.0):
+        store.save_health(snap)
+        self._last_model_health_save_t = now_mono
     except Exception:
       pass
 
@@ -306,6 +420,10 @@ class AugmentedRoadView(CameraView):
       pass
 
   def close(self):
+    try:
+      self._flush_model_health(force=False)
+    except Exception:
+      pass
     if getattr(self, "_drive_report_dialog", None) is not None:
       self._drive_report_dialog.close_dialog()
       self._drive_report_dialog = None

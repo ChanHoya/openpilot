@@ -82,4 +82,24 @@ def test_drive_reports_endpoints_without_kakao(tmp_path):
       assert resp.status == 404
       assert resp.headers["Cache-Control"] == "no-store"
 
+      # Automatic model health check endpoint
+      assert 'id="modelHealthSection"' in body
+      assert "4. 주행 모델 자동 점검 (Scarab)" in body
+      resp = await client.get("/api/model-health")
+      assert resp.status == 200
+      assert resp.headers["Cache-Control"] == "no-store"
+      health_payload = await resp.json()
+      assert health_payload["ok"] is True
+      assert health_payload["health"]["status"] == "WAIT"
+
+      from openpilot.selfdrive.carrot.model_health import ModelHealthStore
+      mh_store = ModelHealthStore(base_dir=tmp_path)
+      mh_store.save_runtime({"model_name": "Scarab", "checkpoint": "22843c35/1", "backend": "QCOM", "started_ts": 100.0})
+      mh_store.save_health({"status": "PASS", "status_label": "정상 (PASS)", "frames_total": 120, "exec_ms_mean": 32.1})
+      resp = await client.get("/api/model-health")
+      assert resp.status == 200
+      health_payload2 = await resp.json()
+      assert health_payload2["health"]["status"] == "PASS"
+      assert health_payload2["health"]["runtime"]["model_name"] == "Scarab"
+
   asyncio.run(_run())

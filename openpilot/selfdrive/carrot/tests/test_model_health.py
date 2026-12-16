@@ -1,0 +1,109 @@
+from __future__ import annotations
+
+from types import SimpleNamespace as NS
+
+from openpilot.selfdrive.carrot.model_health import (
+  ModelHealthStore,
+  ModelHealthTracker,
+  short_checkpoint,
+  write_model_runtime_info,
+)
+
+
+def _fake_model(exec_s: float = 0.032, drop_perc: float = 0.0, curv: float = 0.001, accel: float = 0.2):
+  return NS(
+    modelExecutionTime=exec_s,
+    frameDropPerc=drop_perc,
+    action=NS(desiredCurvature=curv, desiredAcceleration=accel),
+  )
+
+
+def _fake_pose(ok: bool = True):
+  return NS(inputsOK=ok, sensorsOK=ok, posenetOK=ok)
+
+
+def test_short_checkpoint_truncates_long_paths():
+  ckpt = "22843c35-4236-4971-bc3b-934fb0cddfc2/40960/b387361f-2abe-4fd3-b341-2f920dcd4aea/1"
+  assert short_checkpoint(ckpt) == "22843c35…/1"
+
+
+def test_model_health_tracker_transitions_and_verdicts(tmp_path):
+  write_model_runtime_info({
+    "model_name": "Scarab",
+    "checkpoint": "22843c35-4236-4971-bc3b-934fb0cddfc2/40960/b387361f-2abe-4fd3-b341-2f920dcd4aea/1",
+    "backend": "QCOM",
+    "camera_size": [1928, 1208],
+    "worker_affinity": [7],
+    "worker_priority": 54,
+    "started_ts": 1000.0,
+  }, base_dir=tmp_path)
+
+  store = ModelHealthStore(base_dir=tmp_path)
+  tracker = ModelHealthTracker(store=store, window_size=200, min_pass_frames=25)
+
+  initial = tracker.snapshot()
+  assert initial["status"] == "WAIT"
+  assert initial["runtime"]["model_name"] == "Scarab"
+
+  # Fewer than min_pass_frames -> CHECKING
+  for i in range(10):
+    snap = tracker.update(
+      float(i), _fake_model(exec_s=0.032),
+      odom_valid=True, live_pose=_fake_pose(True), pose_valid=True, gear="park", wall_t=1001.0 + i,
+    )
+  assert snap["status"] == "CHECKING"
+  assert snap["frames_parked"] == 10
+
+  # Reach min_pass_frames cleanly -> PASS
+  for i in range(10, 30):
+    snap = tracker.update(
+      float(i), _fake_model(exec_s=0.033),
+      odom_valid=True, live_pose=_fake_pose(True), pose_valid=True, gear="drive", wall_t=1001.0 + i,
+    )
+  assert snap["status"] == "PASS"
+  assert snap["over_50ms_count"] == 0
+  assert snap["odom_valid_pct"] == 100.0
+  assert snap["pose_valid_pct"] == 100.0
+  assert snap["action_finite_ok"] is True
+
+  # Persist & reload via store
+  store.save_health(snap)
+  reloaded = store.load_health()
+  assert reloaded["status"] == "PASS"
+  assert reloaded["runtime"]["checkpoint_short"] == "22843c35…/1"
+  assert reloaded["runtime"]["worker_affinity"] == [7]
+
+  # Single >50ms frame triggers WARN
+  warn_snap = tracker.update(
+    31.0, _fake_model(exec_s=0.055),
+    odom_valid=True, live_pose=_fake_pose(True), pose_valid=True, gear="drive", wall_t=1031.0,
+  )
+  assert warn_snap["status"] == "WARN"
+  assert warn_snap["over_50ms_count"] == 1
+
+  # Non-finite output immediately triggers FAIL
+  fail_snap = tracker.update(
+    32.0, _fake_model(exec_s=0.032, curv=float("nan")),
+    odom_valid=True, live_pose=_fake_pose(True), pose_valid=True, gear="drive", wall_t=1032.0,
+  )
+  assert fail_snap["status"] == "FAIL"
+  assert fail_snap["action_finite_ok"] is False
+  assert fail_snap["non_finite_count"] == 1
+
+
+def test_store_overlays_newer_runtime_info(tmp_path):
+  store = ModelHealthStore(base_dir=tmp_path)
+  tracker = ModelHealthTracker(store=store, min_pass_frames=5)
+  for i in range(5):
+    snap = tracker.update(float(i), _fake_model(), odom_valid=True, pose_valid=True, wall_t=500.0 + i)
+  store.save_health(snap)
+
+  write_model_runtime_info({
+    "model_name": "Scarab",
+    "checkpoint": "new-ckpt/1",
+    "backend": "QCOM",
+    "started_ts": 900.0,
+  }, base_dir=tmp_path)
+  loaded = store.load_health()
+  assert loaded["runtime"]["model_name"] == "Scarab"
+  assert loaded["runtime"]["checkpoint"] == "new-ckpt/1"

@@ -52,6 +52,7 @@ class CheddarModelState:
       self.file = tempfile.NamedTemporaryFile(prefix='carrot-internal-', delete=False)
       worker = Path(__file__).with_name('cheddar_worker.py')
       device = get_tg_input_devices('openpilot.selfdrive.modeld.modeld', False)['WARP_DEV']
+      self.backend = device.split(':')[0]
       # The device file stores the backend name, while Linux compilation uses
       # the LLVM renderer. Preserve that choice for runtime transfer kernels.
       if device == 'CPU' and sys.platform != 'darwin':

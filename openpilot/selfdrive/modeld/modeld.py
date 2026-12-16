@@ -210,6 +210,12 @@ def get_action_from_model(model_output: dict[str, np.ndarray], prev_action: log.
 class ModelState:
   prev_desire: np.ndarray  # for tracking the rising edge of the pulse
 
+  def __new__(cls, cam_w, cam_h, usbgpu, pkl_path=None, *, enable_shadow=True):
+    if not usbgpu:
+      from openpilot.selfdrive.modeld.cheddar_model import CheddarModelState
+      return CheddarModelState(cam_w, cam_h, pkl_path or modeld_pkl_path(False))
+    return super().__new__(cls)
+
   def __init__(self, cam_w: int, cam_h: int, usbgpu: bool, pkl_path=None, *, enable_shadow=True):
     input_devices = get_tg_input_devices(PROCESS_NAME, usbgpu)
     self.WARP_DEV, self.QUEUE_DEV = input_devices['WARP_DEV'], input_devices['QUEUE_DEV']
@@ -461,10 +467,42 @@ def main(demo=False):
     params.put_bool("UsbGpuLoading", False)
   cloudlog.warning(f"models loaded in {time.monotonic() - st:.1f}s, modeld starting")
 
+  # Record active model identity once at startup (outside the 20 Hz realtime loop)
+  try:
+    from openpilot.selfdrive.carrot.model_health import write_model_runtime_info
+    from openpilot.selfdrive.modeld.cheddar_runtime import CHECKPOINT as SCARAB_CHECKPOINT
+    inner_model = getattr(model, "small", model)
+    worker_info = getattr(inner_model, "worker_info", {}) or {}
+    if type(inner_model).__name__ == "CheddarModelState":
+      model_name = "Scarab"
+      checkpoint = str(worker_info.get("checkpoint") or SCARAB_CHECKPOINT)
+      backend = str(getattr(inner_model, "backend", "") or worker_info.get("backend") or "QCOM")
+    elif usbgpu_model_loaded:
+      model_name = "eGPU"
+      checkpoint = str(getattr(inner_model, "checkpoint", "") or "")
+      backend = "USB+AMD"
+    else:
+      model_name = type(inner_model).__name__
+      checkpoint = str(getattr(inner_model, "checkpoint", "") or "")
+      backend = str(getattr(inner_model, "WARP_DEV", "") or "INTERNAL")
+    write_model_runtime_info({
+      "model_name": model_name,
+      "checkpoint": checkpoint,
+      "backend": backend,
+      "usbgpu": bool(usbgpu_model_loaded),
+      "camera_size": [int(vipc_client_main.width), int(vipc_client_main.height)],
+      "worker_affinity": worker_info.get("affinity") or [],
+      "worker_priority": worker_info.get("priority"),
+      "started_ts": time.time(),
+    })
+  except Exception:
+    cloudlog.exception("failed to write model_runtime.json")
+
   # messaging
   pm = PubMaster(["modelV2", "drivingModelData", "cameraOdometry"])
   sm = SubMaster(["deviceState", "carState", "roadCameraState", "liveCalibration", "driverMonitoringState", "carControl",
-                  "selfdriveState", "livePose", "liveDelay", "carrotMan", "radarState", "navInstructionCarrot", "navRoute"])
+                  "controlsState", "selfdriveState", "livePose", "liveDelay", "carrotMan", "radarState",
+                  "navInstructionCarrot", "navRoute"])
 
   publish_state = PublishState()
   params = Params()
@@ -669,6 +707,9 @@ def main(demo=False):
         ds = np.asarray(desire_state_raw).reshape(-1)
         if len(ds) > max(int(log.Desire.laneChangeLeft), int(log.Desire.laneChangeRight)):
           lane_change_prob_act = float(ds[log.Desire.laneChangeLeft] + ds[log.Desire.laneChangeRight])
+
+      if not sm['carControl'].latActive and sm.valid['controlsState']:
+        prev_action.desiredCurvature = sm['controlsState'].curvature
 
       action = get_action_from_model(
         model_output,

@@ -19,6 +19,7 @@ MODEL_HEALTH_FILENAME = "model_health.json"
 LONGITUDINAL_RUNTIME_FILENAME = "longitudinal_runtime.json"
 
 DEFAULT_MIN_PASS_FRAMES = 100  # ~5s at 20 Hz
+STARTUP_VALID_WARMUP_MAX_FRAMES = 40  # ~2s initial liveCalibration warmup before modelV2.valid becomes True
 BUDGET_MS = 50.0
 WARN_MEAN_MS = 40.0
 MAX_DROP_WARN_PERC = 2.0
@@ -133,6 +134,10 @@ def default_model_health(runtime: dict[str, Any] | None = None) -> dict[str, Any
     "pose_posenet_ok_pct": 100.0,
     "non_finite_count": 0,
     "action_finite_ok": True,
+    "model_valid_frames": 0,
+    "model_valid_count": 0,
+    "model_valid_pct": 100.0,
+    "warmup_invalid_count": 0,
     "runtime": rt,
     "checks": [
       {"key": "timing", "label": "20Hz 추론 예산 (<50ms)", "status": "WAIT", "detail": "샘플 대기"},
@@ -283,6 +288,10 @@ class ModelHealthTracker:
     self.pose_valid_count = 0
     self.pose_posenet_ok_count = 0
     self.non_finite_count = 0
+    self._seen_model_valid = False
+    self.warmup_invalid_count = 0
+    self.model_valid_frames = 0
+    self.model_valid_count = 0
     self.first_wall_t = 0.0
     self.last_wall_t = 0.0
 
@@ -330,7 +339,7 @@ class ModelHealthTracker:
     accel = float(getattr(action, "desiredAcceleration", 0.0) or 0.0) if action is not None else 0.0
 
     finite_ok = (
-      bool(model_valid)
+      model_v2 is not None
       and math.isfinite(exec_ms)
       and exec_ms >= 0.0
       and math.isfinite(drop_perc)
@@ -339,6 +348,16 @@ class ModelHealthTracker:
     )
     if not finite_ok:
       self.non_finite_count += 1
+
+    is_model_valid = bool(model_valid)
+    if is_model_valid:
+      self._seen_model_valid = True
+    if not is_model_valid and not self._seen_model_valid and self.warmup_invalid_count < STARTUP_VALID_WARMUP_MAX_FRAMES:
+      self.warmup_invalid_count += 1
+    else:
+      self.model_valid_frames += 1
+      if is_model_valid:
+        self.model_valid_count += 1
 
     if math.isfinite(exec_ms) and exec_ms >= 0.0:
       self.exec_ms_latest = exec_ms
@@ -392,6 +411,7 @@ class ModelHealthTracker:
     odom_pct = (self.odom_valid_count * 100.0 / self.odom_frames) if self.odom_frames > 0 else 100.0
     pose_pct = (self.pose_valid_count * 100.0 / self.pose_frames) if self.pose_frames > 0 else 100.0
     posenet_pct = (self.pose_posenet_ok_count * 100.0 / self.pose_frames) if self.pose_frames > 0 else 100.0
+    model_valid_pct = (self.model_valid_count * 100.0 / self.model_valid_frames) if self.model_valid_frames > 0 else 100.0
     action_finite_ok = self.non_finite_count == 0
 
     enough_samples = self.frames_total >= self.min_pass_frames
@@ -402,6 +422,8 @@ class ModelHealthTracker:
       fail_reasons.append(f"비정상 출력 {self.non_finite_count}회")
     if self.frames_total >= 20 and exec_p95 >= BUDGET_MS:
       fail_reasons.append(f"p95 추론 {exec_p95:.1f}ms ≥ 50ms")
+    if enough_samples and self.model_valid_frames >= 20 and model_valid_pct < 90.0:
+      fail_reasons.append(f"모델 유효율 {model_valid_pct:.1f}%")
     if enough_samples and self.odom_frames >= 20 and odom_pct < 90.0:
       fail_reasons.append(f"Odometry 정상률 {odom_pct:.1f}%")
 
@@ -413,6 +435,8 @@ class ModelHealthTracker:
       warn_reasons.append(f"평균 추론 {exec_mean:.1f}ms")
     if self.frame_drop_perc_max > MAX_DROP_WARN_PERC:
       warn_reasons.append(f"드롭 {self.frame_drop_perc_max:.1f}%")
+    if self.model_valid_frames >= 20 and model_valid_pct < 98.0:
+      warn_reasons.append(f"모델 유효율 {model_valid_pct:.1f}%")
     if self.odom_frames >= 20 and odom_pct < 98.0:
       warn_reasons.append(f"Odometry {odom_pct:.1f}%")
     if self.pose_frames >= 20 and pose_pct < 95.0:
@@ -507,6 +531,10 @@ class ModelHealthTracker:
       "pose_posenet_ok_pct": round(posenet_pct, 1),
       "non_finite_count": self.non_finite_count,
       "action_finite_ok": action_finite_ok,
+      "model_valid_frames": self.model_valid_frames,
+      "model_valid_count": self.model_valid_count,
+      "model_valid_pct": round(model_valid_pct, 1),
+      "warmup_invalid_count": self.warmup_invalid_count,
       "runtime": rt,
       "checks": checks,
     }

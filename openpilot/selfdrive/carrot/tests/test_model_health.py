@@ -117,3 +117,76 @@ def test_store_overlays_newer_runtime_info(tmp_path):
   loaded_long = store.load_health()
   assert loaded_long["runtime"]["longitudinal_mode"] == 1
   assert loaded_long["runtime"]["longitudinal_mode_label"] == "OP 1.0 순정(하이브리드)"
+
+
+def test_startup_calibration_warmup_invalid_frames_do_not_false_fail(tmp_path):
+  store = ModelHealthStore(base_dir=tmp_path)
+  tracker = ModelHealthTracker(store=store, min_pass_frames=100)
+
+  # 4 initial calibration-warmup frames with finite outputs (matching G80 seg0)
+  for i in range(4):
+    snap = tracker.update(
+      float(i),
+      _fake_model(exec_s=0.035),
+      model_valid=False,
+      odom_valid=False,
+      live_pose=_fake_pose(False),
+      pose_valid=True,
+      gear="park",
+      wall_t=1000.0 + i,
+    )
+  assert snap["non_finite_count"] == 0
+  assert snap["warmup_invalid_count"] == 4
+
+  for i in range(4, 204):
+    snap = tracker.update(
+      float(i),
+      _fake_model(exec_s=0.035),
+      model_valid=True,
+      odom_valid=True,
+      live_pose=_fake_pose(True),
+      pose_valid=True,
+      gear="drive",
+      wall_t=1000.0 + i,
+    )
+  assert snap["status"] == "PASS"
+  assert snap["non_finite_count"] == 0
+  assert snap["action_finite_ok"] is True
+  assert snap["warmup_invalid_count"] == 4
+  assert snap["model_valid_pct"] == 100.0
+
+  # Genuine NaN even during warmup must still trigger FAIL
+  nan_tracker = ModelHealthTracker(store=store, min_pass_frames=100)
+  nan_snap = nan_tracker.update(
+    0.0,
+    _fake_model(exec_s=0.035, accel=float("nan")),
+    model_valid=False,
+    odom_valid=False,
+    pose_valid=True,
+    gear="park",
+    wall_t=2000.0,
+  )
+  assert nan_snap["non_finite_count"] == 1
+  assert nan_snap["action_finite_ok"] is False
+  assert nan_snap["status"] == "FAIL"
+
+
+def test_sustained_model_invalid_after_warmup_triggers_fail(tmp_path):
+  store = ModelHealthStore(base_dir=tmp_path)
+  tracker = ModelHealthTracker(store=store, min_pass_frames=100)
+
+  for i in range(100):
+    snap = tracker.update(
+      float(i),
+      _fake_model(exec_s=0.035),
+      model_valid=False,
+      odom_valid=True,
+      live_pose=_fake_pose(True),
+      pose_valid=True,
+      gear="drive",
+      wall_t=3000.0 + i,
+    )
+  assert snap["status"] == "FAIL"
+  assert snap["non_finite_count"] == 0
+  assert snap["model_valid_pct"] == 0.0
+  assert "모델 유효율" in snap["summary_ko"]

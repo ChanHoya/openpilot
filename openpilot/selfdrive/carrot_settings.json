@@ -488,6 +488,7 @@
               "en": "Carrot Cruise",
               "zh": "Carrot巡航",
               "params": [
+                "LongitudinalControlMode",
                 "CruiseEcoControl",
                 "CruiseCoastingPercent",
                 "CarrotCruiseDecel",
@@ -1327,6 +1328,24 @@
       "max": 200,
       "default": -1,
       "unit": 10
+    },
+    {
+      "group": "크루즈",
+      "name": "LongitudinalControlMode",
+      "title": "openpilot 1.0 순정 종방향 (하이브리드)",
+      "descr": "0: 기존 CarrotPilot 종방향 제어 사용\n1: openpilot 1.0 순정 종방향(Scarab Smart Lead Planner + Autospeed + AccelBoost + CurveSpeed) + 한국 단속카메라·방지턱 상한 적용.\n안전을 위해 시동 OFF 또는 주차(P)·미개입 완전 정차 상태에서만 전환할 수 있으며, 온로드 전환 시 소프트 리셋이 실행됩니다.",
+      "egroup": "CRUISE",
+      "etitle": "openpilot 1.0 Stock Longitudinal (Hybrid)",
+      "edescr": "0: Use default CarrotPilot longitudinal control.\n1: Use openpilot 1.0 stock longitudinal (Scarab Smart Lead Planner + Autospeed + AccelBoost + CurveSpeed) with Korean speed camera/bump cap.\nCan only switch offroad or while parked (P) and disengaged; triggers a soft reset when onroad.",
+      "cgroup": "巡航设置",
+      "ctitle": "openpilot 1.0 原厂纵向控制（混合模式）",
+      "cdescr": "0：使用默认 CarrotPilot 纵向控制。\n1：使用 openpilot 1.0 原厂纵向控制（Scarab 智能前车规划 + Autospeed + AccelBoost + CurveSpeed）并叠加测速/减速带限速。\n仅允许在熄火或挂入P档静止且未接管时切换，通电状态下切换将自动触发软重启。",
+      "min": 0,
+      "max": 1,
+      "default": 0,
+      "unit": 1,
+      "control": "toggle",
+      "risk": "high"
     },
     {
       "group": "조향튜닝",

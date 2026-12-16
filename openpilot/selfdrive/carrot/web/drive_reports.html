@@ -1150,6 +1150,7 @@
       const tone = getHealthTone(status);
       const modelName = rt.model_name || "Scarab";
       const backend = rt.backend || "-";
+      const longModeLabel = rt.longitudinal_mode_label || "CarrotPilot";
       const ckptShort = rt.checkpoint_short || "-";
       const frames = Number(health.frames_total || 0);
       const meanMs = Number(health.exec_ms_mean || 0);
@@ -1162,7 +1163,7 @@
       const nonFinite = Number(health.non_finite_count || 0);
 
       modelHealthTitleEl.textContent = `주행 모델 자동 점검 (${modelName} · ${backend})`;
-      modelHealthSubtitleEl.textContent = `체크포인트 ${ckptShort} · 누적 ${frames}프레임 (주차 ${Number(health.frames_parked || 0)} / 주행 ${Number(health.frames_moving || 0)})`;
+      modelHealthSubtitleEl.textContent = `종방향 ${longModeLabel} · 체크포인트 ${ckptShort} · 누적 ${frames}프레임 (주차 ${Number(health.frames_parked || 0)} / 주행 ${Number(health.frames_moving || 0)})`;
       modelHealthBadgeEl.className = `pill pill--${tone}`;
       modelHealthBadgeEl.textContent = health.status_label || status;
 
@@ -1211,7 +1212,7 @@
       banner.append(
         bHead,
         el("div", "", health.summary_ko || ""),
-        el("div", "hint", `체크포인트 ${rt.checkpoint_short || "-"} · 누적 ${Number(health.frames_total || 0)}프레임 · 갱신 ${health.updated_text || "-"}`),
+        el("div", "hint", `종방향 ${rt.longitudinal_mode_label || "CarrotPilot"} · 체크포인트 ${rt.checkpoint_short || "-"} · 누적 ${Number(health.frames_total || 0)}프레임 · 갱신 ${health.updated_text || "-"}`),
       );
       frag.appendChild(banner);
 

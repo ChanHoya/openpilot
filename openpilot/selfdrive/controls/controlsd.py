@@ -25,6 +25,7 @@ from openpilot.selfdrive.controls.lib.latcontrol_pid import LatControlPID
 from openpilot.selfdrive.controls.lib.latcontrol_angle import LatControlAngle, STEER_ANGLE_SATURATION_THRESHOLD
 from openpilot.selfdrive.controls.lib.latcontrol_torque import LatControlTorque
 from openpilot.selfdrive.controls.lib.longcontrol import LongControl
+from openpilot.selfdrive.controls.lib.longitudinal_mode import LONGITUDINAL_MODE_STOCK_10, read_longitudinal_mode
 from openpilot.selfdrive.controls.lib.steer_ratio import resolve_vehicle_model_steer_ratio
 from openpilot.selfdrive.controls.lib.lateral_readiness import LateralStartupGate, lateral_vehicle_parameters
 
@@ -96,7 +97,8 @@ class Controls:
         "right": {"main": {"dRel": None, "lat": None}, "sub": {"dRel": None, "lat": None}},
     }
 
-    self.LoC = LongControl(self.CP)
+    self.longitudinal_mode = read_longitudinal_mode(self.params)
+    self.LoC = LongControl(self.CP, stock_longitudinal_mode=(self.longitudinal_mode == LONGITUDINAL_MODE_STOCK_10))
     self.VM = VehicleModel(self.CP)
     self.LaC: LatControl
     if self.CP.steerControlType == car.CarParams.SteerControlType.angle:

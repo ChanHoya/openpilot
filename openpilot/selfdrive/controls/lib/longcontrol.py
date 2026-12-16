@@ -64,8 +64,11 @@ def long_control_state_trans(CP, active, long_control_state, v_ego,
   return long_control_state
 
 class LongControl:
-  def __init__(self, CP):
+  stock_longitudinal_mode: bool = False
+
+  def __init__(self, CP, stock_longitudinal_mode: bool = False):
     self.CP = CP
+    self.stock_longitudinal_mode = bool(stock_longitudinal_mode)
     self.long_control_state = LongCtrlState.off
     self.pid = PIDController((CP.longitudinalTuning.kpBP, CP.longitudinalTuning.kpV),
                              (CP.longitudinalTuning.kiBP, CP.longitudinalTuning.kiV),
@@ -81,16 +84,23 @@ class LongControl:
 
     ray_pedal_control = is_ray_pedal_control(CP)
     self.hyundai_fixed_longitudinal_tuning = CP.brand == "hyundai" and not ray_pedal_control
-    if self.hyundai_fixed_longitudinal_tuning:
+    if self.stock_longitudinal_mode:
+      self._apply_stock_10_longitudinal_tuning()
+    elif self.hyundai_fixed_longitudinal_tuning:
       self._apply_hyundai_longitudinal_tuning()
     elif ray_pedal_control:
       self._refresh_longitudinal_tuning()
     elif CP.brand == "toyota":
       self._apply_toyota_longitudinal_tuning()
 
-    self.use_accel_pid = False
-    if CP.brand == "toyota":
-      self.use_accel_pid = True
+    self.use_accel_pid = bool(self.stock_longitudinal_mode or CP.brand == "toyota")
+
+  def _apply_stock_10_longitudinal_tuning(self):
+    # openpilot 1.0 LongControl uses accel error (a_target - a_ego) with kp=0, ki from CP, kf=1.0.
+    self.pid._k_p = ([0.0], [0.0])
+    self.pid._k_i = (self.CP.longitudinalTuning.kiBP, self.CP.longitudinalTuning.kiV)
+    self.pid.k_f = 1.0
+    self.stopping_accel = float(self.CP.stopAccel)
 
   def _refresh_stopping_accel(self):
     try:
@@ -111,7 +121,9 @@ class LongControl:
     self.pid.k_f = HYUNDAI_LONGITUDINAL_KF
 
   def _refresh_longitudinal_tuning(self):
-    if self.hyundai_fixed_longitudinal_tuning:
+    if self.stock_longitudinal_mode:
+      self._apply_stock_10_longitudinal_tuning()
+    elif self.hyundai_fixed_longitudinal_tuning:
       self._apply_hyundai_longitudinal_tuning()
     elif self.CP.brand == "toyota":
       self._apply_toyota_longitudinal_tuning()
@@ -145,7 +157,8 @@ class LongControl:
     self.readParamCount += 1
     if self.readParamCount >= 100:
       self.readParamCount = 0
-      self._refresh_stopping_accel()
+      if not self.stock_longitudinal_mode:
+        self._refresh_stopping_accel()
     elif self.readParamCount == 10:
       self._refresh_longitudinal_tuning()
 
@@ -154,9 +167,22 @@ class LongControl:
     self.pid.neg_limit = accel_limits[0]
     self.pid.pos_limit = accel_limits[1]
 
-    self.long_control_state = long_control_state_trans(self.CP, active, self.long_control_state, CS.vEgo,
-                                                       should_stop, CS.brakePressed,
-                                                       CS.cruiseState.standstill, CS.aEgo, self.stopping_accel, radarState)
+    if self.stock_longitudinal_mode:
+      starting_condition = not should_stop and not CS.cruiseState.standstill and not CS.brakePressed
+      if not active:
+        self.long_control_state = LongCtrlState.off
+      elif self.long_control_state == LongCtrlState.off:
+        self.long_control_state = LongCtrlState.pid if starting_condition else LongCtrlState.stopping
+      elif self.long_control_state == LongCtrlState.stopping:
+        if starting_condition:
+          self.long_control_state = LongCtrlState.pid
+      elif self.long_control_state == LongCtrlState.pid:
+        if should_stop:
+          self.long_control_state = LongCtrlState.stopping
+    else:
+      self.long_control_state = long_control_state_trans(self.CP, active, self.long_control_state, CS.vEgo,
+                                                         should_stop, CS.brakePressed,
+                                                         CS.cruiseState.standstill, CS.aEgo, self.stopping_accel, radarState)
     if active and soft_hold_active:
       self.long_control_state = LongCtrlState.stopping
 
@@ -169,8 +195,12 @@ class LongControl:
 
       if soft_hold_active:
         output_accel = self.CP.stopAccel
+      elif self.stock_longitudinal_mode:
+        if output_accel > self.CP.stopAccel:
+          output_accel = min(output_accel, 0.0)
+          output_accel -= 1.0 * DT_CTRL
       # Restore the original one-way ramp. Do not unwind stronger braking.
-      if output_accel > self.stopping_accel:
+      elif output_accel > self.stopping_accel:
         output_accel = min(output_accel, 0.0)
         output_accel -= self.CP.stoppingDecelRate * DT_CTRL
       self.reset()
@@ -183,7 +213,7 @@ class LongControl:
       target = getattr(long_plan, 'cruiseCoastingTarget', 0.0)
       percent = getattr(long_plan, 'cruiseCoastingPercent', 0)
       relief = 0.0
-      if (target > 0.0 and percent > 0 and self.CP.openpilotLongitudinalControl and
+      if ((not self.stock_longitudinal_mode) and target > 0.0 and percent > 0 and self.CP.openpilotLongitudinalControl and
           0.0 <= t_since_plan <= MAX_PLAN_AGE and
           long_plan.longitudinalPlanSource == 'cruise' and not long_plan.fcw and not should_stop and
           not CS.brakePressed and not CS.gasPressed and not CS.carrotCruise and

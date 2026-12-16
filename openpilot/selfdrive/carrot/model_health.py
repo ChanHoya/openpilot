@@ -16,6 +16,7 @@ from openpilot.selfdrive.carrot.drive_report import normalize_gear_shifter, reso
 
 MODEL_RUNTIME_FILENAME = "model_runtime.json"
 MODEL_HEALTH_FILENAME = "model_health.json"
+LONGITUDINAL_RUNTIME_FILENAME = "longitudinal_runtime.json"
 
 DEFAULT_MIN_PASS_FRAMES = 100  # ~5s at 20 Hz
 BUDGET_MS = 50.0
@@ -80,6 +81,11 @@ def _normalize_runtime(info: dict[str, Any] | None) -> dict[str, Any]:
     worker_affinity = []
   priority_raw = raw.get("worker_priority")
   worker_priority = int(priority_raw) if isinstance(priority_raw, (int, float)) and not isinstance(priority_raw, bool) else None
+  long_mode_raw = raw.get("longitudinal_mode")
+  long_mode = int(long_mode_raw) if isinstance(long_mode_raw, (int, float)) and not isinstance(long_mode_raw, bool) else 0
+  long_mode = 1 if long_mode == 1 else 0
+  long_label_default = "OP 1.0 순정(하이브리드)" if long_mode == 1 else "CarrotPilot"
+  long_label = str(raw.get("longitudinal_mode_label") or "").strip() or long_label_default
   return {
     "model_name": str(raw.get("model_name") or "").strip(),
     "checkpoint": checkpoint,
@@ -91,6 +97,8 @@ def _normalize_runtime(info: dict[str, Any] | None) -> dict[str, Any]:
     "worker_affinity": worker_affinity,
     "worker_priority": worker_priority,
     "started_ts": float(raw.get("started_ts") or 0.0),
+    "longitudinal_mode": long_mode,
+    "longitudinal_mode_label": long_label,
   }
 
 
@@ -144,18 +152,47 @@ def write_model_runtime_info(info: dict[str, Any], base_dir: str | Path | None =
   return _atomic_write_json(root / MODEL_RUNTIME_FILENAME, payload)
 
 
+def write_longitudinal_runtime_info(info: dict[str, Any], base_dir: str | Path | None = None) -> Path:
+  root = resolve_model_health_dir(base_dir)
+  raw = info if isinstance(info, dict) else {}
+  mode = 1 if int(raw.get("longitudinal_mode") or 0) == 1 else 0
+  label = str(raw.get("longitudinal_mode_label") or ("OP 1.0 순정(하이브리드)" if mode == 1 else "CarrotPilot")).strip()
+  payload = {
+    "longitudinal_mode": mode,
+    "longitudinal_mode_label": label,
+    "planner": str(raw.get("planner") or "").strip(),
+    "started_ts": float(raw.get("started_ts") or time.time()),
+  }
+  return _atomic_write_json(root / LONGITUDINAL_RUNTIME_FILENAME, payload)
+
+
+def _merge_longitudinal_runtime(rt: dict[str, Any], long_raw: dict[str, Any]) -> dict[str, Any]:
+  if not long_raw:
+    return rt
+  out = dict(rt)
+  mode = 1 if int(long_raw.get("longitudinal_mode") or 0) == 1 else 0
+  out["longitudinal_mode"] = mode
+  out["longitudinal_mode_label"] = str(
+    long_raw.get("longitudinal_mode_label") or ("OP 1.0 순정(하이브리드)" if mode == 1 else "CarrotPilot")
+  ).strip()
+  return out
+
+
 class ModelHealthStore:
-  """Atomic local storage for model_runtime.json and model_health.json."""
+  """Atomic local storage for model_runtime.json, longitudinal_runtime.json, and model_health.json."""
 
   def __init__(self, base_dir: str | Path | None = None):
     self.base_dir = resolve_model_health_dir(base_dir)
     self.runtime_path = self.base_dir / MODEL_RUNTIME_FILENAME
+    self.long_runtime_path = self.base_dir / LONGITUDINAL_RUNTIME_FILENAME
     self.health_path = self.base_dir / MODEL_HEALTH_FILENAME
     self._lock = threading.Lock()
 
   def load_runtime(self) -> dict[str, Any]:
     with self._lock:
-      return _normalize_runtime(_safe_read_json(self.runtime_path))
+      rt = _normalize_runtime(_safe_read_json(self.runtime_path))
+      long_raw = _safe_read_json(self.long_runtime_path)
+    return _merge_longitudinal_runtime(rt, long_raw)
 
   def save_runtime(self, info: dict[str, Any]) -> Path:
     with self._lock:
@@ -172,7 +209,9 @@ class ModelHealthStore:
 
   def load_health(self) -> dict[str, Any]:
     with self._lock:
-      rt = _normalize_runtime(_safe_read_json(self.runtime_path))
+      rt_base = _normalize_runtime(_safe_read_json(self.runtime_path))
+      long_raw = _safe_read_json(self.long_runtime_path)
+      rt = _merge_longitudinal_runtime(rt_base, long_raw)
       raw = _safe_read_json(self.health_path)
     if not raw or "frames_total" not in raw:
       return default_model_health(rt)
@@ -184,7 +223,10 @@ class ModelHealthStore:
     ):
       snap["runtime"] = rt
     else:
-      snap["runtime"] = health_rt if health_rt.get("model_name") else rt
+      snap["runtime"] = _merge_longitudinal_runtime(
+        health_rt if health_rt.get("model_name") else rt,
+        long_raw,
+      )
     return snap
 
 

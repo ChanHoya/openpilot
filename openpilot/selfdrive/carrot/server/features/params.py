@@ -5,6 +5,10 @@ import os
 from aiohttp import web
 
 from ..config import PARAMS_BACKUP_PATH
+from openpilot.selfdrive.controls.lib.longitudinal_mode import (
+  LONGITUDINAL_MODE_PARAM,
+  can_switch_longitudinal_mode,
+)
 from ..services.param_changes import (
   append_param_change,
   count_changes_since,
@@ -19,6 +23,7 @@ from ..services.params import (
   HAS_PARAMS,
   INTERNAL_SESSION_PARAMS,
   ParamKeyType,
+  Params,
   build_params_qr_payload,
   clamp_numeric,
   ensure_qr_dependency,
@@ -71,6 +76,27 @@ async def api_params_bulk(request: web.Request) -> web.Response:
   return web.json_response({"ok": True, "values": values})
 
 
+def _live_longitudinal_switch_context(request: web.Request) -> tuple[bool, bool, str, float]:
+  """Read (started, engaged, gearShifter, vEgo) from the live runtime broker snapshot."""
+  broker = request.app.get("realtime_broker")
+  snapshot = broker.last_snapshot if broker is not None and isinstance(broker.last_snapshot, dict) else {}
+  services = snapshot.get("services") if isinstance(snapshot, dict) else {}
+  if not isinstance(services, dict):
+    return False, False, "unknown", 0.0
+  device = services.get("deviceState") or {}
+  started = bool(device.get("started")) if isinstance(device, dict) else False
+  engaged = False
+  for svc_name in ("selfdriveState", "controlsState"):
+    svc = services.get(svc_name)
+    if isinstance(svc, dict) and bool(svc.get("enabled")):
+      engaged = True
+      break
+  car_state = services.get("carState") or {}
+  gear = str(car_state.get("gearShifter") or "unknown") if isinstance(car_state, dict) else "unknown"
+  v_ego = float(car_state.get("vEgo") or 0.0) if isinstance(car_state, dict) else 0.0
+  return started, engaged, gear, v_ego
+
+
 async def api_param_set(request: web.Request) -> web.Response:
   try:
     body = await request.json()
@@ -85,6 +111,18 @@ async def api_param_set(request: web.Request) -> web.Response:
     return web.json_response({"ok": False, "error": "missing name"}, status=400)
   if name in INTERNAL_SESSION_PARAMS:
     return web.json_response({"ok": False, "error": "driver monitoring is controlled by the vehicle CANCEL gesture"}, status=403)
+
+  started_onroad = False
+  if name == LONGITUDINAL_MODE_PARAM:
+    started_onroad, engaged, gear, v_ego = _live_longitudinal_switch_context(request)
+    allowed, reason = can_switch_longitudinal_mode(
+      started=started_onroad,
+      engaged=engaged,
+      gear=gear,
+      v_ego=v_ego,
+    )
+    if not allowed:
+      return web.json_response({"ok": False, "error": reason}, status=409)
 
   # clamp using settings if numeric
   p = None
@@ -122,7 +160,14 @@ async def api_param_set(request: web.Request) -> web.Response:
   # Changing settings while driving stays allowed on purpose; the history just
   # records that it happened. append_param_change never raises, so a log
   # problem cannot turn a successful write into a reported failure.
+  soft_reset_triggered = False
   if previous != value:
+    if name == LONGITUDINAL_MODE_PARAM and started_onroad and HAS_PARAMS:
+      try:
+        Params().put_bool("OnroadCycleRequested", True)
+        soft_reset_triggered = True
+      except Exception:
+        pass
     append_param_change(
       name,
       previous,
@@ -131,7 +176,13 @@ async def api_param_set(request: web.Request) -> web.Response:
       engaged=is_drive_engaged(request),
     )
 
-  return web.json_response({"ok": True, "name": name, "value": value, "has_params": HAS_PARAMS})
+  return web.json_response({
+    "ok": True,
+    "name": name,
+    "value": value,
+    "has_params": HAS_PARAMS,
+    "soft_reset_triggered": soft_reset_triggered,
+  })
 
 
 async def api_param_changes(request: web.Request) -> web.Response:

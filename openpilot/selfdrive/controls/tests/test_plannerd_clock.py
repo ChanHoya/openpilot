@@ -16,7 +16,7 @@ class EndOfInputs(Exception):
   pass
 
 
-def run_planner_events(mocker, brand, configured_mode, radar_period_ms, *, stopping=False, gas_pressed=False):
+def run_planner_events(mocker, brand, configured_mode, radar_period_ms, *, stopping=False, gas_pressed=False, longitudinal_mode=0):
   model_times = list(range(0, 1000, 50))
   radar_times = list(range(20, 1000, radar_period_ms))
   events = iter(sorted(set(model_times + radar_times)))
@@ -76,8 +76,10 @@ def run_planner_events(mocker, brand, configured_mode, radar_period_ms, *, stopp
     radar_state=radar_state, lead_mask=1, lead_one_track_id=35, lead_one_reason='active',
   )
   planner = mocker.Mock()
+  stock_planner = mocker.Mock()
+  active_planner = stock_planner if longitudinal_mode == 1 else planner
   calls = []
-  planner.publish.side_effect = lambda *args, **kwargs: calls.append((sm.now, kwargs))
+  active_planner.publish.side_effect = lambda *args, **kwargs: calls.append((sm.now, kwargs))
   namespace = {
     'time': SimpleNamespace(monotonic=lambda: sm.now, thread_time=lambda: sm.now),
     'car': car,
@@ -86,7 +88,12 @@ def run_planner_events(mocker, brand, configured_mode, radar_period_ms, *, stopp
     'config_realtime_process': mocker.Mock(),
     'cloudlog': mocker.Mock(),
     'RuntimeDiagnostics': RuntimeDiagnostics,
+    'LONGITUDINAL_MODE_STOCK_10': 1,
+    'read_longitudinal_mode': lambda _p: longitudinal_mode,
+    'longitudinal_mode_label': lambda m: 'OP 1.0 순정(하이브리드)' if m == 1 else 'CarrotPilot',
+    'write_longitudinal_runtime_info': lambda *a, **k: None,
     'LongitudinalPlanner': mocker.Mock(return_value=planner),
+    'StockLongitudinalPlanner': mocker.Mock(return_value=stock_planner),
     'LateralPlanner': mocker.Mock(),
     'FastRadarOverlay': mocker.Mock(return_value=fast_radar),
     'RadarStateOverride': RadarStateOverride,
@@ -110,8 +117,8 @@ def run_planner_events(mocker, brand, configured_mode, radar_period_ms, *, stopp
   exec(compile(tree, str(path), 'exec'), namespace)
   with pytest.raises(EndOfInputs):
     namespace['main']()
-  assert planner.update.call_count == len(calls)
-  return calls, sub_master_factory.call_args.kwargs['poll'], fast_radar, planner
+  assert active_planner.update.call_count == len(calls)
+  return calls, sub_master_factory.call_args.kwargs['poll'], fast_radar, active_planner
 
 
 @pytest.mark.parametrize('brand', ('volkswagen', 'toyota', 'honda', 'ford', 'subaru'))
@@ -162,3 +169,14 @@ def test_stopping_conditions_final_planner_input_on_model_and_fast_radar_clocks(
 def test_driver_gas_override_bypasses_stopping_input_filter(mocker):
   _, _, _, planner = run_planner_events(mocker, 'hyundai', 1, 50, stopping=True, gas_pressed=True)
   assert all(call.args[0]['radarState'].leadOne.vLead == pytest.approx(0.217) for call in planner.update.call_args_list)
+
+
+def test_stock_10_mode_polls_modelv2_only_and_bypasses_fast_radar_overlay(mocker):
+  calls, poll, fast_radar, stock_planner = run_planner_events(mocker, 'hyundai', 2, 50, longitudinal_mode=1)
+
+  assert [timestamp for timestamp, _ in calls] == pytest.approx([10.0 + n * 0.05 for n in range(20)])
+  assert poll == 'modelV2'
+  assert all('planner_execution_time' in values for _, values in calls)
+  assert all('fast_lead_mask' not in values for _, values in calls)
+  assert stock_planner.update.call_count == 20
+  fast_radar.build.assert_not_called()

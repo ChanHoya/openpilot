@@ -7,6 +7,12 @@ from openpilot.system.ui.widgets.confirm_dialog import ConfirmDialog
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.lib.multilang import tr, tr_noop
 from openpilot.system.ui.widgets import DialogResult
+from openpilot.selfdrive.controls.lib.longitudinal_mode import (
+  LONGITUDINAL_MODE_PARAM,
+  LONGITUDINAL_MODE_STOCK_10,
+  can_switch_longitudinal_mode,
+  read_longitudinal_mode,
+)
 from openpilot.selfdrive.ui.ui_state import ui_state
 
 PERSONALITY_TO_INT = log.LongitudinalPersonality.schema.enumerants
@@ -101,6 +107,17 @@ class TogglesLayout(Widget):
       selected_index=self._params.get("LongitudinalPersonality", return_default=True),
       icon="speed_limit.png"
     )
+    self._long_mode_switch_allowed = True
+    self._long_mode_toggle = toggle_item(
+      lambda: tr("openpilot 1.0 순정 종방향 (하이브리드)"),
+      lambda: tr(
+        "Scarab Smart Lead Planner + Autospeed + AccelBoost + CurveSpeed와 한국 단속카메라·방지턱 상한을 적용합니다. "
+        "시동 OFF 또는 미개입 주차(P) 완전 정차 상태에서만 전환 가능하며, 온로드 전환 시 소프트 리셋이 자동 실행됩니다."
+      ),
+      read_longitudinal_mode(self._params) == LONGITUDINAL_MODE_STOCK_10,
+      callback=self._handle_longitudinal_mode_toggle,
+      icon="experimental_white.png",
+    )
 
     self._toggles = {}
     self._locked_toggles = set()
@@ -131,7 +148,9 @@ class TogglesLayout(Widget):
 
       self._toggles[param] = toggle
 
-      # insert longitudinal personality after NDOG toggle
+      # insert longitudinal mode & personality after NDOG toggle
+      if param == "ExperimentalMode":
+        self._toggles[LONGITUDINAL_MODE_PARAM] = self._long_mode_toggle
       if param == "DisengageOnAccelerator":
         self._toggles["LongitudinalPersonality"] = self._long_personality_setting
 
@@ -140,12 +159,30 @@ class TogglesLayout(Widget):
 
     ui_state.add_engaged_transition_callback(self._update_toggles)
 
+  def _can_switch_longitudinal_mode(self) -> tuple[bool, str]:
+    sm = ui_state.sm
+    car_valid = sm is not None and bool(sm.valid.get("carState", False))
+    if ui_state.started and not car_valid:
+      return False, tr("차량 상태를 확인 중입니다. 시동 OFF 또는 주차(P) 상태에서 전환하세요.")
+    gear = getattr(sm["carState"], "gearShifter", "unknown") if car_valid else "unknown"
+    v_ego = float(getattr(sm["carState"], "vEgo", 0.0)) if car_valid else 0.0
+    return can_switch_longitudinal_mode(
+      started=bool(ui_state.started),
+      engaged=bool(ui_state.engaged),
+      gear=gear,
+      v_ego=v_ego,
+    )
+
   def _update_state(self):
     if ui_state.sm.updated["selfdriveState"]:
       personality = PERSONALITY_TO_INT[ui_state.sm["selfdriveState"].personality]
       if personality != ui_state.personality and ui_state.started:
         self._long_personality_setting.action_item.set_selected_button(personality)
       ui_state.personality = personality
+    allowed, _ = self._can_switch_longitudinal_mode()
+    if allowed != self._long_mode_switch_allowed:
+      self._long_mode_switch_allowed = allowed
+      self._long_mode_toggle.action_item.set_enabled(allowed)
 
   def show_event(self):
     super().show_event()
@@ -205,6 +242,11 @@ class TogglesLayout(Widget):
       if self._toggle_defs[toggle_def][3] and toggle_def not in self._locked_toggles:
         self._toggles[toggle_def].action_item.set_enabled(not ui_state.engaged)
 
+    self._long_mode_toggle.action_item.set_state(read_longitudinal_mode(self._params) == LONGITUDINAL_MODE_STOCK_10)
+    allowed, _ = self._can_switch_longitudinal_mode()
+    self._long_mode_switch_allowed = allowed
+    self._long_mode_toggle.action_item.set_enabled(allowed)
+
   def _render(self, rect):
     self._scroller.render(rect)
 
@@ -231,6 +273,39 @@ class TogglesLayout(Widget):
     else:
       self._update_experimental_mode_icon()
       self._params.put_bool("ExperimentalMode", state)
+
+  def _handle_longitudinal_mode_toggle(self, state: bool):
+    allowed, reason = self._can_switch_longitudinal_mode()
+    prev_state = read_longitudinal_mode(self._params) == LONGITUDINAL_MODE_STOCK_10
+    if not allowed:
+      self._long_mode_toggle.action_item.set_state(prev_state)
+      if reason:
+        dlg = ConfirmDialog(reason, tr("확인"), rich=False)
+        gui_app.push_widget(dlg)
+      return
+
+    target_label = "openpilot 1.0 순정 종방향 (하이브리드)" if state else "CarrotPilot 종방향 (기본)"
+    extra = "\n\n온로드 상태이므로 확인 시 소프트 리셋이 자동 실행됩니다." if ui_state.started else "\n\n다음 주행(ONROAD) 시작 시 즉시 적용됩니다."
+
+    def confirm_callback(result: DialogResult):
+      if result == DialogResult.CONFIRM:
+        again_ok, _ = self._can_switch_longitudinal_mode()
+        if not again_ok:
+          self._long_mode_toggle.action_item.set_state(prev_state)
+          return
+        self._params.put_int(LONGITUDINAL_MODE_PARAM, LONGITUDINAL_MODE_STOCK_10 if state else 0)
+        if ui_state.started:
+          self._params.put_bool("OnroadCycleRequested", True)
+      else:
+        self._long_mode_toggle.action_item.set_state(prev_state)
+
+    dlg = ConfirmDialog(
+      f"종방향 제어를 [{target_label}]으로 전환할까요?{extra}",
+      tr("전환"),
+      rich=False,
+      callback=confirm_callback,
+    )
+    gui_app.push_widget(dlg)
 
   def _toggle_callback(self, state: bool, param: str):
     if param == "ExperimentalMode":

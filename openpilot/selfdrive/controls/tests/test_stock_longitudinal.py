@@ -1,0 +1,224 @@
+from __future__ import annotations
+
+import time
+from types import SimpleNamespace as NS
+
+import numpy as np
+import pytest
+
+from openpilot.cereal import car, log
+from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
+from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import N, T_IDXS, X_DIM
+from openpilot.selfdrive.controls.lib.stock_accel_boost import AccelBoost, get_accel_boost
+from openpilot.selfdrive.controls.lib.stock_curve_speed import CurveSpeed
+from openpilot.selfdrive.controls.lib.stock_long_mpc import (
+  COMFORT_BRAKE,
+  LEAD_DANGER_FACTOR,
+  STOP_DISTANCE,
+  StockLongitudinalMpc,
+  get_T_FOLLOW,
+  get_jerk_factor,
+)
+from openpilot.selfdrive.controls.lib.stock_longitudinal_planner import (
+  A_CRUISE_MIN,
+  StockLongitudinalPlanner,
+  get_camera_bump_speed_cap_kph,
+)
+from openpilot.selfdrive.modeld.constants import ModelConstants
+
+
+class FakeAcadosSolver:
+  def __init__(self):
+    self.params = {}
+    self.cost_W = {}
+    self.cost_Zl = {}
+    self.reset_calls = 0
+
+  def reset(self):
+    self.reset_calls += 1
+
+  def cost_set(self, idx, key, val):
+    if key == "W":
+      self.cost_W[idx] = np.array(val, copy=True)
+    elif key == "Zl":
+      self.cost_Zl[idx] = np.array(val, copy=True)
+
+  def set(self, idx, key, val):
+    if key == "p":
+      self.params[idx] = np.array(val, copy=True)
+
+  def constraints_set(self, idx, key, val):
+    pass
+
+  def solve(self):
+    return 0
+
+  def get_stats(self, key):
+    return [0.001]
+
+  def get(self, idx, key):
+    if key == "x":
+      return np.array([float(idx) * 2.0, 15.0, 0.25], dtype=float)
+    return np.zeros(1, dtype=float)
+
+
+def _fake_model_v2(*, lead0_a=None, lead1_a=None, yaw_rate=0.0, v_x=20.0, plan_end_x=220.0, action_accel=0.4, should_stop=False):
+  t_plan = np.asarray(ModelConstants.T_IDXS, dtype=float)
+  pos_x = np.linspace(0.0, plan_end_x, len(t_plan))
+  vel_x = np.full(len(t_plan), v_x, dtype=float)
+  yaw = np.full(len(t_plan), yaw_rate, dtype=float)
+  l0_a = list(lead0_a) if lead0_a is not None else [0.0] * len(ModelConstants.LEAD_T_IDXS)
+  l1_a = list(lead1_a) if lead1_a is not None else [0.0] * len(ModelConstants.LEAD_T_IDXS)
+  return NS(
+    position=NS(x=pos_x.tolist(), t=t_plan.tolist()),
+    velocity=NS(x=vel_x.tolist()),
+    orientationRate=NS(z=yaw.tolist()),
+    leadsV3=[NS(a=l0_a), NS(a=l1_a)],
+    action=NS(desiredAcceleration=action_accel, shouldStop=should_stop),
+  )
+
+
+def _fake_radar_lead(*, status=True, d_rel=30.0, v_lead=18.0, a_lead=0.0, a_tau=1.5, model_prob=0.95):
+  return NS(status=status, dRel=d_rel, vLead=v_lead, aLeadK=a_lead, aLeadTau=a_tau, modelProb=model_prob)
+
+
+def _make_sm(*, v_ego=20.0, a_ego=0.0, v_cruise=100.0, personality=log.LongitudinalPersonality.standard,
+             roll=0.0, carrot_man=None, lead0=None, lead1=None, model_v2=None, force_decel=False,
+             soft_hold=0, long_state=LongCtrlState.pid, standstill=False):
+  rs = NS(
+    leadOne=lead0 if lead0 is not None else _fake_radar_lead(status=False),
+    leadTwo=lead1 if lead1 is not None else _fake_radar_lead(status=False),
+  )
+  mv2 = model_v2 if model_v2 is not None else _fake_model_v2(v_x=v_ego, plan_end_x=max(v_ego, 1.0) * 10.0)
+  services = {
+    "carState": NS(vEgo=v_ego, aEgo=a_ego, vCruise=v_cruise, vCluRatio=1.0, standstill=standstill, softHoldActive=soft_hold),
+    "controlsState": NS(forceDecel=force_decel, longControlState=long_state),
+    "selfdriveState": NS(enabled=True, personality=personality),
+    "radarState": rs,
+    "modelV2": mv2,
+    "liveParameters": NS(valid=True, roll=roll),
+  }
+  if carrot_man is not None:
+    services["carrotMan"] = carrot_man
+
+  class FakeSM(dict):
+    def __init__(self, d):
+      super().__init__(d)
+      self.seen = {k: True for k in d}
+      self.alive = {k: True for k in d}
+      self.valid = {k: True for k in d}
+      now = time.monotonic()
+      self.recv_time = {k: now for k in d}
+      self.logMonoTime = {k: 100_000_000_000 for k in d}
+
+    def all_checks(self, service_list=None):
+      return True
+
+  return FakeSM(services)
+
+
+def test_stock_mpc_vision_radar_fusion_fallback_and_dual_leads():
+  solver = FakeAcadosSolver()
+  mpc = StockLongitudinalMpc(solver=solver)
+  mpc.set_cur_state(20.0, 0.0)
+
+  # 1) Vision+radar fusion follows Scarab future lead braking (lead0_a < 0) when modelProb > 0.5
+  mv2_brake = _fake_model_v2(lead0_a=[0.0, -1.5, -2.5, -2.5, -2.0, -1.0])
+  mv2_flat = _fake_model_v2(lead0_a=[0.0] * 6)
+  lead_steady = _fake_radar_lead(d_rel=35.0, v_lead=20.0, a_lead=0.0, model_prob=0.95)
+  lead_low_prob = _fake_radar_lead(d_rel=35.0, v_lead=20.0, a_lead=0.0, model_prob=0.2)
+
+  fused_xv = mpc.process_lead(mv2_brake.leadsV3[0], lead_steady)
+  radar_only_xv = mpc.process_lead(mv2_brake.leadsV3[0], lead_low_prob)
+  # Vision predicts braking later in horizon -> predicted speed & position are lower than constant-speed radar extrapolation
+  assert fused_xv[-1, 1] < radar_only_xv[-1, 1]
+  assert fused_xv[-1, 0] < radar_only_xv[-1, 0]
+
+  # 2) Hard radar decel triggers pessimistic radar fallback even if model is optimistic
+  mv2_optimistic = _fake_model_v2(lead0_a=[1.5] * 6)
+  lead_hard_brake = _fake_radar_lead(d_rel=12.0, v_lead=8.0, a_lead=-4.0, model_prob=0.95)
+  pess_xv = mpc.process_lead(mv2_optimistic.leadsV3[0], lead_hard_brake)
+  pure_radar_hard = mpc.process_lead(mv2_optimistic.leadsV3[0], _fake_radar_lead(d_rel=12.0, v_lead=8.0, a_lead=-4.0, model_prob=0.1))
+  np.testing.assert_allclose(pess_xv, pure_radar_hard, atol=0.5)
+
+  # 3) Uses both leadOne and leadTwo (selects closer lead1 as source and fills 8 OCP params)
+  rs = NS(
+    leadOne=_fake_radar_lead(d_rel=60.0, v_lead=25.0, model_prob=0.9),
+    leadTwo=_fake_radar_lead(d_rel=18.0, v_lead=10.0, model_prob=0.9),
+  )
+  mpc.update(mv2_flat, rs, personality=log.LongitudinalPersonality.standard)
+  assert mpc.source == log.LongitudinalPlan.LongitudinalPlanSource.lead1
+  assert solver.params[0][5] == LEAD_DANGER_FACTOR
+  assert solver.params[0][6] == COMFORT_BRAKE
+  assert solver.params[0][7] == STOP_DISTANCE
+
+  # 4) All 4 personalities including Carrot's moreRelaxed stay exception-free
+  for p in (
+    log.LongitudinalPersonality.aggressive,
+    log.LongitudinalPersonality.standard,
+    log.LongitudinalPersonality.relaxed,
+    log.LongitudinalPersonality.moreRelaxed,
+  ):
+    assert get_jerk_factor(p) > 0.0
+    assert get_T_FOLLOW(p) >= 1.25
+
+
+def test_stock_accel_boost_and_curve_speed():
+  boost = AccelBoost(dt=0.05)
+  mv2_open = _fake_model_v2(v_x=15.0, plan_end_x=200.0)  # avg 20 m/s > 15 m/s
+  sm_std = _make_sm(v_ego=15.0, personality=log.LongitudinalPersonality.standard, model_v2=mv2_open)
+  boosted = boost.update(sm_std, 0.2, curve_offset=0.0, camera_bump_capped=False)
+  assert boosted > 0.2
+
+  # Speed camera cap or curve slowdown disables boost immediately
+  capped = boost.update(sm_std, 0.2, curve_offset=0.0, camera_bump_capped=True)
+  assert capped == pytest.approx(0.2)
+
+  # Carrot's 4th personality moreRelaxed maps safely with zero boost
+  assert get_accel_boost(log.LongitudinalPersonality.moreRelaxed) == (0.0, 0.0)
+
+  cs = CurveSpeed(dt=0.05)
+  mv2_curve = _fake_model_v2(v_x=25.0, yaw_rate=0.14)  # 3.5 m/s^2 >= 2.8
+  off1 = cs.update(mv2_curve, roll=0.0)
+  assert off1 == pytest.approx(-0.025)
+  mv2_straight = _fake_model_v2(v_x=25.0, yaw_rate=0.0)
+  off2 = cs.update(mv2_straight, roll=0.0)
+  assert off2 == pytest.approx(0.0)
+
+
+def test_stock_longitudinal_planner_hybrid_camera_bump_cap_and_publish():
+  solver = FakeAcadosSolver()
+  mpc = StockLongitudinalMpc(solver=solver)
+  cp = car.CarParams.new_message(openpilotLongitudinalControl=True, longitudinalActuatorDelay=0.15)
+  fake_params = NS(get_int=lambda key: 140 if key == "AutoNaviSpeedDecelRate" else 0)
+  planner = StockLongitudinalPlanner(cp, init_v=20.0, mpc=mpc, params=fake_params)
+
+  # 1) Camera/bump desiredSource caps vCruise, while curve/route source leaves openpilot 1.0 untouched
+  sm_cam = _make_sm(v_ego=22.0, v_cruise=100.0, carrot_man=NS(desiredSpeed=60, desiredSource="cam"))
+  eff_cam, capped_cam, src_cam = get_camera_bump_speed_cap_kph(sm_cam, 100.0)
+  assert (eff_cam, capped_cam, src_cam) == (60.0, True, "cam")
+
+  sm_route = _make_sm(v_ego=22.0, v_cruise=100.0, carrot_man=NS(desiredSpeed=55, desiredSource="route"))
+  eff_route, capped_route, _ = get_camera_bump_speed_cap_kph(sm_route, 100.0)
+  assert (eff_route, capped_route) == (100.0, False)
+
+  # 2) Under camera slowdown, cruise allows configured -1.4 m/s^2 instead of stock -0.5 m/s^2
+  planner.update(sm_cam)
+  assert planner.camera_bump_capped is True
+  assert planner.v_cruise_kph == 60.0
+  assert planner.output_v_target_now == pytest.approx(22.0)
+
+  # 3) Publish fills both standard and Carrot UI compatibility fields
+  sent = []
+  pm = NS(send=lambda svc, msg: sent.append((svc, msg)))
+  planner.publish(sm_cam, pm, planner_execution_time=0.002)
+  assert len(sent) == 1
+  svc, msg = sent[0]
+  assert svc == "longitudinalPlan"
+  assert msg.valid is True
+  lp = msg.longitudinalPlan
+  assert lp.vTargetNow == pytest.approx(22.0)
+  assert lp.cruiseTarget == pytest.approx(60.0)
+  assert lp.allowThrottle is True
+  assert lp.tFollow > 0.0
+  assert A_CRUISE_MIN == -0.5

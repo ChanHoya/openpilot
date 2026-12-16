@@ -6,6 +6,7 @@ from openpilot.selfdrive.carrot.model_health import (
   ModelHealthStore,
   ModelHealthTracker,
   short_checkpoint,
+  write_longitudinal_runtime_info,
   write_model_runtime_info,
 )
 
@@ -107,3 +108,12 @@ def test_store_overlays_newer_runtime_info(tmp_path):
   loaded = store.load_health()
   assert loaded["runtime"]["model_name"] == "Scarab"
   assert loaded["runtime"]["checkpoint"] == "new-ckpt/1"
+
+  write_longitudinal_runtime_info({
+    "longitudinal_mode": 1,
+    "longitudinal_mode_label": "OP 1.0 순정(하이브리드)",
+    "planner": "StockLongitudinalPlanner",
+  }, base_dir=tmp_path)
+  loaded_long = store.load_health()
+  assert loaded_long["runtime"]["longitudinal_mode"] == 1
+  assert loaded_long["runtime"]["longitudinal_mode_label"] == "OP 1.0 순정(하이브리드)"

@@ -865,3 +865,20 @@ def test_laneless_center_adjust_is_registered_in_steer_feel_section(settings, pa
   assert "LanelessCenterAdjust" in items
   assert items.index("LanelessCenterAdjust") == items.index("CurveInnerBias") + 1
 
+
+def test_longitudinal_mode_setting_is_registered_in_carrot_cruise(settings, params):
+  by_name = {p["name"]: p for p in params}
+  assert "LongitudinalControlMode" in by_name
+  mode = by_name["LongitudinalControlMode"]
+  assert (mode["min"], mode["max"], mode["default"], mode["control"], mode["risk"]) == (0, 1, 0, "toggle", "high")
+  assert '{"LongitudinalControlMode", {PERSISTENT, INT, "0"}}' in PARAMS_KEYS_PATH.read_text(encoding="utf-8")
+  categories = build_menu_categories(settings, by_name)
+  cruise_carrot = next(
+    section
+    for category in categories
+    for group in category["groups"]
+    for section in group["sections"]
+    if section["id"] == "CRUISE_CARROT"
+  )
+  assert "LongitudinalControlMode" in cruise_carrot["items"]
+

@@ -7,7 +7,13 @@ from openpilot.common.realtime import Priority, config_realtime_process
 from openpilot.common.swaglog import cloudlog
 from openpilot.common.runtime_diagnostics import RuntimeDiagnostics
 from openpilot.selfdrive.controls.lib.ldw import LaneDepartureWarning
+from openpilot.selfdrive.controls.lib.longitudinal_mode import (
+  LONGITUDINAL_MODE_STOCK_10,
+  longitudinal_mode_label,
+  read_longitudinal_mode,
+)
 from openpilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlanner
+from openpilot.selfdrive.controls.lib.stock_longitudinal_planner import StockLongitudinalPlanner
 from openpilot.selfdrive.controls.lib.longitudinal_fast_radar import (
   FastRadarOverlay,
   RadarStateOverride,
@@ -16,6 +22,7 @@ from openpilot.selfdrive.controls.lib.longitudinal_stopping_lead import Stopping
 from openpilot.selfdrive.controls.lib.lateral_planner import LateralPlanner
 import openpilot.cereal.messaging as messaging
 from openpilot.selfdrive.carrot.carrot_functions import CarrotPlanner
+from openpilot.selfdrive.carrot.model_health import write_longitudinal_runtime_info
 from openpilot.selfdrive.carrot.radar import effective_radar_track_mode
 from openpilot.selfdrive.carrot.radar_motion.timing import front_radar_distance_delay_s
 
@@ -34,24 +41,40 @@ def main():
   CP = messaging.log_from_bytes(params.get("CarParams", block=True), car.CarParams)
   cloudlog.info("plannerd got CarParams: %s", CP.brand)
 
-  # Keep Hyundai's existing radar-triggered fast path. Other brands can publish
-  # radar at a different rate (VW MEB: 25 Hz), while the planner integrates at
-  # DT_MDL = 50 ms. Preserve their original modelV2 clock independently of which
-  # radar source supplies the lead observations.
+  # Session-latched longitudinal mode (read once per onroad startup; switched only offroad/park).
+  longitudinal_mode = read_longitudinal_mode(params)
+  stock_longitudinal_mode = longitudinal_mode == LONGITUDINAL_MODE_STOCK_10
+  cloudlog.warning("plannerd longitudinal_mode=%s (%s)", longitudinal_mode, longitudinal_mode_label(longitudinal_mode))
+
+  # Keep Hyundai's existing radar-triggered fast path for CarrotPilot mode.
+  # openpilot 1.0 stock mode runs strictly on the 20 Hz modelV2 clock and bypasses Carrot radar overlays.
   radar_track_mode = effective_radar_track_mode(
     CP.brand,
     CP.radarUnavailable,
     params.get_int("EnableRadarTracks"),
   )
-  live_tracks_longitudinal = CP.brand == "hyundai" and radar_track_mode >= 1
+  live_tracks_longitudinal = (not stock_longitudinal_mode) and CP.brand == "hyundai" and radar_track_mode >= 1
 
   ldw = LaneDepartureWarning()
-  longitudinal_planner = LongitudinalPlanner(CP)
+  if stock_longitudinal_mode:
+    longitudinal_planner = StockLongitudinalPlanner(CP)
+  else:
+    longitudinal_planner = LongitudinalPlanner(CP)
   lateral_planner = LateralPlanner(CP, debug=False)
   fast_radar = FastRadarOverlay(
     front_radar_delay_s=front_radar_distance_delay_s(CP),
   )
   stopping_lead_filter = StoppingLeadFilter()
+
+  try:
+    write_longitudinal_runtime_info({
+      "longitudinal_mode": longitudinal_mode,
+      "longitudinal_mode_label": longitudinal_mode_label(longitudinal_mode),
+      "planner": type(longitudinal_planner).__name__,
+      "started_ts": time.time(),
+    })
+  except Exception:
+    cloudlog.exception("failed to write longitudinal_runtime.json")
 
   pm = messaging.PubMaster(['longitudinalPlan', 'driverAssistance', 'lateralPlan'])
   # One process owns both planners to avoid another ~100 MB Python runtime.
@@ -110,59 +133,68 @@ def main():
       last_longitudinal_trigger_mono_ns = trigger_mono_ns
       planner_start = time.monotonic()
 
-      if use_live_tracks_trigger:
-        fast_radar_start = time.monotonic()
-        fast_result = fast_radar.build(
-          sm['radarState'],
-          sm['liveTracks'],
-          sm['carState'].vEgo,
-          sm.logMonoTime['radarState'],
-          sm.logMonoTime['liveTracks'],
-          radar_state_valid=sm.valid['radarState'] and sm.alive['radarState'],
-          live_tracks_valid=sm.valid['liveTracks'] and sm.alive['liveTracks'],
+      if stock_longitudinal_mode:
+        longitudinal_planner.update(sm)
+        planner_execution_time = time.monotonic() - planner_start
+        longitudinal_planner.publish(
+          sm,
+          pm,
+          planner_execution_time=planner_execution_time,
         )
-        fast_radar_execution_time = time.monotonic() - fast_radar_start
-        planner_sm = RadarStateOverride(sm, fast_result.radar_state)
       else:
-        fast_result = None
-        fast_radar_execution_time = 0.0
-        planner_sm = sm
+        if use_live_tracks_trigger:
+          fast_radar_start = time.monotonic()
+          fast_result = fast_radar.build(
+            sm['radarState'],
+            sm['liveTracks'],
+            sm['carState'].vEgo,
+            sm.logMonoTime['radarState'],
+            sm.logMonoTime['liveTracks'],
+            radar_state_valid=sm.valid['radarState'] and sm.alive['radarState'],
+            live_tracks_valid=sm.valid['liveTracks'] and sm.alive['liveTracks'],
+          )
+          fast_radar_execution_time = time.monotonic() - fast_radar_start
+          planner_sm = RadarStateOverride(sm, fast_result.radar_state)
+        else:
+          fast_result = None
+          fast_radar_execution_time = 0.0
+          planner_sm = sm
 
-      # Apply after the fast overlay, which reconstructs vLead from vEgo+vRel.
-      # Conditioning every ACC input path also covers model-clock fallbacks.
-      stopping_radar_state = stopping_lead_filter.update(
-        planner_sm['radarState'],
-        stopping=(
-          CP.openpilotLongitudinalControl
-          and sm['controlsState'].longControlState == car.CarControl.Actuators.LongControlState.stopping
-          and not sm['selfdriveState'].experimentalMode
-          and getattr(carrot, 'mode', 'acc') == 'acc'
-          and not sm['carState'].gasPressed
-        ),
-        v_ego=sm['carState'].vEgo,
-        mono_time_ns=sm.logMonoTime['liveTracks' if fast_result is not None and fast_result.lead_mask else 'radarState'],
-        valid=(
-          sm.valid['radarState'] and sm.alive['radarState']
-          and sm.valid['carState'] and sm.alive['carState']
-          and (not use_live_tracks_trigger or (sm.valid['liveTracks'] and sm.alive['liveTracks']))
-        ),
-      )
-      planner_sm = RadarStateOverride(planner_sm, stopping_radar_state)
+        # Apply after the fast overlay, which reconstructs vLead from vEgo+vRel.
+        # Conditioning every ACC input path also covers model-clock fallbacks.
+        stopping_radar_state = stopping_lead_filter.update(
+          planner_sm['radarState'],
+          stopping=(
+            CP.openpilotLongitudinalControl
+            and sm['controlsState'].longControlState == car.CarControl.Actuators.LongControlState.stopping
+            and not sm['selfdriveState'].experimentalMode
+            and getattr(carrot, 'mode', 'acc') == 'acc'
+            and not sm['carState'].gasPressed
+          ),
+          v_ego=sm['carState'].vEgo,
+          mono_time_ns=sm.logMonoTime['liveTracks' if fast_result is not None and fast_result.lead_mask else 'radarState'],
+          valid=(
+            sm.valid['radarState'] and sm.alive['radarState']
+            and sm.valid['carState'] and sm.alive['carState']
+            and (not use_live_tracks_trigger or (sm.valid['liveTracks'] and sm.alive['liveTracks']))
+          ),
+        )
+        planner_sm = RadarStateOverride(planner_sm, stopping_radar_state)
 
-      longitudinal_planner.update(planner_sm, carrot)
-      planner_execution_time = time.monotonic() - planner_start
-      longitudinal_planner.publish(
-        planner_sm,
-        pm,
-        carrot,
-        planner_execution_time=planner_execution_time,
-        live_tracks_mono_time=(sm.logMonoTime['liveTracks'] if sm.seen['liveTracks'] else 0),
-        fast_lead_mask=(fast_result.lead_mask if fast_result is not None else 0),
-        fast_lead_track_id=(fast_result.lead_one_track_id if fast_result is not None else -1),
-        planning_trigger=planning_trigger,
-        fast_radar_execution_time=fast_radar_execution_time,
-        fast_lead_reason=(fast_result.lead_one_reason if fast_result is not None else 'inactive'),
-      )
+        longitudinal_planner.update(planner_sm, carrot)
+        planner_execution_time = time.monotonic() - planner_start
+        longitudinal_planner.publish(
+          planner_sm,
+          pm,
+          carrot,
+          planner_execution_time=planner_execution_time,
+          live_tracks_mono_time=(sm.logMonoTime['liveTracks'] if sm.seen['liveTracks'] else 0),
+          fast_lead_mask=(fast_result.lead_mask if fast_result is not None else 0),
+          fast_lead_track_id=(fast_result.lead_one_track_id if fast_result is not None else -1),
+          planning_trigger=planning_trigger,
+          fast_radar_execution_time=fast_radar_execution_time,
+          fast_lead_reason=(fast_result.lead_one_reason if fast_result is not None else 'inactive'),
+        )
       timings['longitudinal_ms'] = (time.monotonic() - planner_start) * 1000
 
     if sm.updated['modelV2']:

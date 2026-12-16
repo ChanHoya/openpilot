@@ -1299,6 +1299,7 @@ class DriveReportDialog(Widget):
 
     model_name = str(rt.get("model_name") or "Scarab")
     backend = str(rt.get("backend") or "-")
+    long_mode_label = str(rt.get("longitudinal_mode_label") or "CarrotPilot")
     ckpt_short = str(rt.get("checkpoint_short") or short_checkpoint(rt.get("checkpoint")))
     cam_label = str(rt.get("camera_label") or "-")
     affinity = rt.get("worker_affinity") or []
@@ -1359,7 +1360,7 @@ class DriveReportDialog(Widget):
     )
     gui_label(
       rl.Rectangle(bx, banner.y + 106.0 * s, banner.width - 52.0 * s, 32.0 * s),
-      f"체크포인트 {ckpt_short} · 누적 {frames_total}프레임 (주차 {frames_parked} / 주행 {frames_moving}) · 갱신 {updated_txt}",
+      f"종방향 {long_mode_label} · 체크포인트 {ckpt_short} · 누적 {frames_total}프레임 (주차 {frames_parked} / 주행 {frames_moving}) · 갱신 {updated_txt}",
       int(23 * s),
       TEXT_MUTED,
       FontWeight.MEDIUM,
@@ -1450,7 +1451,7 @@ class DriveReportDialog(Widget):
       ),
       (
         "모델 · 워커 환경",
-        "격리 런타임 및 실시간 스레드",
+        f"종방향: {long_mode_label}",
         f"{model_name} ({backend})",
         f"카메라 {cam_label} · Core {affinity_txt} · {prio_txt}",
         COLOR_PEDAL_LIGHT,

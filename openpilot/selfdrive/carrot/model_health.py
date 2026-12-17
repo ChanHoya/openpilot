@@ -20,6 +20,7 @@ LONGITUDINAL_RUNTIME_FILENAME = "longitudinal_runtime.json"
 
 DEFAULT_MIN_PASS_FRAMES = 100  # ~5s at 20 Hz
 STARTUP_VALID_WARMUP_MAX_FRAMES = 40  # ~2s initial liveCalibration warmup before modelV2.valid becomes True
+STARTUP_TIMING_WARMUP_FRAMES = 5  # initial cold-start GPU/OpenCL JIT frames excluded from >50ms overrun metrics
 BUDGET_MS = 50.0
 WARN_MEAN_MS = 40.0
 MAX_DROP_WARN_PERC = 2.0
@@ -138,6 +139,7 @@ def default_model_health(runtime: dict[str, Any] | None = None) -> dict[str, Any
     "model_valid_count": 0,
     "model_valid_pct": 100.0,
     "warmup_invalid_count": 0,
+    "warmup_over_50ms_count": 0,
     "runtime": rt,
     "checks": [
       {"key": "timing", "label": "20Hz 추론 예산 (<50ms)", "status": "WAIT", "detail": "샘플 대기"},
@@ -290,6 +292,7 @@ class ModelHealthTracker:
     self.non_finite_count = 0
     self._seen_model_valid = False
     self.warmup_invalid_count = 0
+    self.warmup_over_50ms_count = 0
     self.model_valid_frames = 0
     self.model_valid_count = 0
     self.first_wall_t = 0.0
@@ -361,11 +364,14 @@ class ModelHealthTracker:
 
     if math.isfinite(exec_ms) and exec_ms >= 0.0:
       self.exec_ms_latest = exec_ms
-      self._exec_window.append(exec_ms)
-      if exec_ms > self.exec_ms_max_all:
-        self.exec_ms_max_all = exec_ms
-      if exec_ms >= BUDGET_MS:
-        self.over_50ms_count += 1
+      if self.frames_total <= STARTUP_TIMING_WARMUP_FRAMES and exec_ms >= BUDGET_MS:
+        self.warmup_over_50ms_count += 1
+      else:
+        self._exec_window.append(exec_ms)
+        if exec_ms > self.exec_ms_max_all:
+          self.exec_ms_max_all = exec_ms
+        if exec_ms >= BUDGET_MS:
+          self.over_50ms_count += 1
 
     if math.isfinite(drop_perc) and drop_perc >= 0.0:
       self.frame_drop_perc_latest = drop_perc
@@ -535,6 +541,7 @@ class ModelHealthTracker:
       "model_valid_count": self.model_valid_count,
       "model_valid_pct": round(model_valid_pct, 1),
       "warmup_invalid_count": self.warmup_invalid_count,
+      "warmup_over_50ms_count": self.warmup_over_50ms_count,
       "runtime": rt,
       "checks": checks,
     }

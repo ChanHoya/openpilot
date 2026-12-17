@@ -1814,13 +1814,23 @@ class PlotRenderer:
     self._plot_min = 0.0
     self._plot_max = 0.0
     self._plot_x = 350.0
-    self._plot_width = 1000.0
+    self._plot_width = 640.0
     self._plot_y = 40.0
-    self._plot_height = 300.0
-    self._plot_dx = 2.0
+    self._plot_height = 220.0
+    self._plot_dx = 1.6
     self._show_plot_mode_prev = -1
     self._ready = False
     self._title = ''
+
+  def compute_plot_layout(self, rect: rl.Rectangle) -> tuple[float, float, float, float]:
+    """Place debug plot in the right-center/lower area clear of header text and right-edge widgets."""
+    plot_w = min(640.0, max(320.0, float(rect.width) * 0.32))
+    plot_dx = plot_w / float(self.PLOT_MAX)
+    plot_h = min(220.0, max(140.0, float(rect.height) * 0.22))
+    right_reserve = 330.0
+    x_base = float(rect.x) + max(float(rect.width) * 0.45, float(rect.width) - right_reserve - plot_w)
+    y_base = float(rect.y) + float(rect.height) * 0.45
+    return x_base, y_base, plot_dx, plot_h
 
   def _clear(self):
     self._plot_size = 0
@@ -1974,12 +1984,12 @@ class PlotRenderer:
     if self._plot_max < 2.0:
       self._plot_max = 2.0
 
-  def _draw_plotting(self, index: int, x_base: float, y_base: float, color, font):
+  def _draw_plotting(self, index: int, x_base: float, y_base: float, plot_dx: float, plot_height: float, color, font):
     if self._plot_size <= 0:
       return
 
     plot_range = self._plot_max - self._plot_min
-    plot_ratio = self._plot_height if plot_range < 1.0 else (self._plot_height / plot_range)
+    plot_ratio = plot_height if plot_range < 1.0 else (plot_height / plot_range)
 
     prev = None
     latest_x = None
@@ -1988,8 +1998,8 @@ class PlotRenderer:
 
     for i in range(self._plot_size):
       data = self._plot_queue[index][(self._plot_index - i + self.PLOT_MAX) % self.PLOT_MAX]
-      plot_y = y_base + self._plot_height - (data - self._plot_min) * plot_ratio
-      plot_x = x_base + (self._plot_size - i) * self._plot_dx
+      plot_y = y_base + plot_height - (data - self._plot_min) * plot_ratio
+      plot_x = x_base + (self._plot_size - i) * plot_dx
 
       pt = rl.Vector2(plot_x, plot_y)
       if prev is not None:
@@ -2002,7 +2012,7 @@ class PlotRenderer:
 
     if latest_x is not None and latest_y is not None:
       draw_text_ui_style(
-        f'{latest_value:.2f}', latest_x + 50, latest_y + (40 if index > 0 else 0), 40, color,
+        f'{latest_value:.2f}', latest_x + 44, latest_y + index * 36.0, 34, color,
         font=font, border_width=2.0, shadow_offset=4.0, align='center_bottom',
       )
 
@@ -2037,14 +2047,14 @@ class PlotRenderer:
     if not self._ready or rect.width < 1200:
       return
 
-    x_base = rect.x + self._plot_x
-    y_base = rect.y + self._plot_y
+    x_base, y_base, plot_dx, plot_height = self.compute_plot_layout(rect)
+    plot_width = plot_dx * self.PLOT_MAX
     colors = [rl.YELLOW, rl.GREEN, rl.Color(255, 165, 0, 255)]
 
     for i in range(3):
-      self._draw_plotting(i, x_base, y_base, colors[i], font)
+      self._draw_plotting(i, x_base, y_base, plot_dx, plot_height, colors[i], font)
 
     draw_text_ui_style(
-      self._title, x_base + 400, y_base - 20, 25, rl.WHITE,
+      self._title, x_base + plot_width * 0.5, y_base - 14.0, 24, rl.WHITE,
       font=font, border_width=2.0, shadow_offset=4.0, align='center_bottom',
     )

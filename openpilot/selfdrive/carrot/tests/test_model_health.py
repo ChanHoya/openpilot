@@ -190,3 +190,49 @@ def test_sustained_model_invalid_after_warmup_triggers_fail(tmp_path):
   assert snap["non_finite_count"] == 0
   assert snap["model_valid_pct"] == 0.0
   assert "모델 유효율" in snap["summary_ko"]
+
+
+def test_startup_gpu_warmup_spike_does_not_false_warn(tmp_path):
+  store = ModelHealthStore(base_dir=tmp_path)
+  tracker = ModelHealthTracker(store=store, min_pass_frames=100)
+
+  # Frame 1 simulates a 769.4 ms QCOM OpenCL/GPU cold-start JIT spike; should not trigger WARN.
+  tracker.update(
+    0.0,
+    _fake_model(exec_s=0.7694),
+    model_valid=True,
+    odom_valid=True,
+    live_pose=_fake_pose(True),
+    pose_valid=True,
+    gear="park",
+    wall_t=4000.0,
+  )
+  for i in range(1, 120):
+    snap = tracker.update(
+      float(i),
+      _fake_model(exec_s=0.024),
+      model_valid=True,
+      odom_valid=True,
+      live_pose=_fake_pose(True),
+      pose_valid=True,
+      gear="drive",
+      wall_t=4000.0 + i,
+    )
+  assert snap["status"] == "PASS"
+  assert snap["over_50ms_count"] == 0
+  assert snap["warmup_over_50ms_count"] == 1
+  assert snap["exec_ms_max"] < 50.0
+
+  # An overrun after startup warmup must still trigger WARN normally.
+  warn_snap = tracker.update(
+    121.0,
+    _fake_model(exec_s=0.055),
+    model_valid=True,
+    odom_valid=True,
+    live_pose=_fake_pose(True),
+    pose_valid=True,
+    gear="drive",
+    wall_t=4121.0,
+  )
+  assert warn_snap["status"] == "WARN"
+  assert warn_snap["over_50ms_count"] == 1

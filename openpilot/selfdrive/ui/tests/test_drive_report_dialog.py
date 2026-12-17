@@ -580,3 +580,37 @@ def test_dialog_renders_tab4_model_health_without_overlap_and_road_view_tracks_m
   assert saved is not None and saved["model_health"]["status"] == "PASS"
 
 
+def test_plot_layout_top_center_model_label_and_dynamic_tab4_title(tmp_path, mock_raylib):
+  from openpilot.selfdrive.carrot.model_health import ModelHealthStore, ModelHealthTracker, write_model_runtime_info
+  from openpilot.selfdrive.ui.onroad.hud_renderer import PlotRenderer
+
+  # 1) PlotRenderer places plot in right-center/lower, clear of top-left car name, right buttons, and mini-HUD
+  plot = PlotRenderer()
+  rect = rl.Rectangle(30, 30, 2100, 1020)
+  x_base, y_base, plot_dx, plot_h = plot.compute_plot_layout(rect)
+  plot_w = plot_dx * plot.PLOT_MAX
+  assert x_base >= 1050.0
+  assert x_base + plot_w <= 1830.0
+  assert y_base >= 440.0
+  assert y_base + plot_h <= 740.0
+
+  # 2) Top-center label reflects Scarab/OP1.0 and CD210/Carrot from cached runtime
+  view = augmented_road_view.AugmentedRoadView.__new__(augmented_road_view.AugmentedRoadView)
+  view.close = lambda: None
+  view._model_health_tracker = ModelHealthTracker(store=ModelHealthStore(base_dir=tmp_path))
+  write_model_runtime_info({"model_name": "Scarab", "backend": "QCOM", "longitudinal_mode": 1}, base_dir=tmp_path)
+  assert view._get_top_center_model_label() == "Scarab · OP1.0"
+
+  write_model_runtime_info({"model_name": "CD210", "backend": "QCOM", "longitudinal_mode": 0}, base_dir=tmp_path)
+  view._model_health_tracker._runtime_cache = {}
+  assert view._get_top_center_model_label() == "CD210 · Carrot"
+
+  # 3) Tab 4 title dynamically shows CD210 when CD210 is active
+  dialog = DriveReportDialog(None, store=DriveReportStore(base_dir=tmp_path), model_health_store=ModelHealthStore(base_dir=tmp_path))
+  dialog.set_page(3)
+  mock_raylib.labels.clear()
+  dialog._render(rl.Rectangle(0, 0, 2160, 1080))
+  texts = [t for _, t in mock_raylib.labels]
+  assert any("4. 주행 모델 자동 점검 (CD210)" in t for t in texts)
+
+

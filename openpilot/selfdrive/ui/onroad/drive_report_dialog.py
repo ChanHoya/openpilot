@@ -65,14 +65,14 @@ PAGE_TITLES = (
   "1. 자동주행 vs 수동 제어 비율",
   "2. 주행 속도 및 승차감 품질",
   "3. 급정거 분석 · 로컬 저장",
-  "4. 주행 모델 자동 점검 (Scarab)",
+  "4. 주행 모델 자동 점검",
 )
 
 NAV_TABS = (
   ("1. 제어 비율", "비율·시간"),
   ("2. 속도·승차감", "품질점수"),
   ("3. 급정거·저장", "저장기록"),
-  ("4. 모델 진단", "Scarab"),
+  ("4. 모델 진단", "모델"),
 )
 
 
@@ -95,7 +95,7 @@ def _health_badge_text(status: str) -> str:
     return s
   if s == "CHECKING":
     return "점검중"
-  return "Scarab"
+  return "모델"
 
 
 def _score_color(score: int) -> rl.Color:
@@ -661,6 +661,11 @@ class DriveReportDialog(Widget):
       right_meta = f"총 {len(self._history_entries)}건"
     else:
       title_text = PAGE_TITLES[self._page]
+      if self._page == 3:
+        health_rt = (self._get_model_health().get("runtime") or {})
+        active_model = str(health_rt.get("model_name") or "").strip()
+        if active_model:
+          title_text = f"{title_text} ({active_model})"
       right_meta = str(self._report.get("time_range_label") or "")
 
     gui_label(
@@ -1297,7 +1302,7 @@ class DriveReportDialog(Widget):
     status_label = str(health.get("status_label") or "대기 중")
     status_col = _health_status_color(status)
 
-    model_name = str(rt.get("model_name") or "Scarab")
+    model_name = str(rt.get("model_name") or "내부 모델")
     backend = str(rt.get("backend") or "-")
     long_mode_label = str(rt.get("longitudinal_mode_label") or "CarrotPilot")
     ckpt_short = str(rt.get("checkpoint_short") or short_checkpoint(rt.get("checkpoint")))
@@ -1439,7 +1444,7 @@ class DriveReportDialog(Widget):
         "Odometry & LivePose",
         "주행 포즈·카메라 정합도",
         f"{odom_pct:.1f}% / {pose_pct:.1f}%" if (odom_tot or pose_tot) else "미수신",
-        f"Odom {odom_ok}/{odom_tot} · Pose {pose_ok}/{pose_tot}",
+        f"Odom {odom_ok}/{odom_tot} / Pose {pose_ok}/{pose_tot}",
         COLOR_AUTO if (odom_pct >= 98.0 and pose_pct >= 95.0) else COLOR_STEER,
       ),
       (

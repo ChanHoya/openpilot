@@ -384,6 +384,28 @@ class AugmentedRoadView(CameraView):
     except Exception:
       pass
 
+  def _get_top_center_model_label(self) -> str:
+    """Return active driving model + longitudinal mode label from cached runtime (zero per-frame I/O)."""
+    rt: dict = {}
+    tracker = getattr(self, "_model_health_tracker", None)
+    if tracker is not None:
+      try:
+        rt = tracker._load_runtime_cached(time.monotonic()) or {}
+      except Exception:
+        rt = {}
+    model_name = str(rt.get("model_name") or "").strip()
+    if not model_name:
+      try:
+        from openpilot.common import big_model_catalog
+        model_name = str(big_model_catalog.INTERNAL.get(big_model_catalog.internal_id(), "") or "").strip()
+      except Exception:
+        model_name = ""
+    if not model_name:
+      return ""
+    long_mode = int(rt.get("longitudinal_mode") or 0)
+    long_tag = "OP1.0" if long_mode == 1 else "Carrot"
+    return f"{model_name} · {long_tag}"
+
   def _update_drive_report(self) -> None:
     try:
       if not ui_state.started:
@@ -785,7 +807,9 @@ class AugmentedRoadView(CameraView):
     font_size = 30.0
     line_margin = 2.0
 
-    top = str(car_state.logCarrot)
+    raw_top = str(car_state.logCarrot).strip()
+    model_badge = self._get_top_center_model_label()
+    top = f"{model_badge} | {raw_top}" if (model_badge and raw_top) else (model_badge or raw_top)
     top_left = ""
     top_right = ""
     bottom = ""

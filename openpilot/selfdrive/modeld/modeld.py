@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 import os
 os.environ['GMMU'] = '0' # for usbgpu fast loading, noop for qcom
-from tinygrad.tensor import Tensor
 import time
 import threading
+from typing import Any
 import numpy as np
 import openpilot.cereal.messaging as messaging
 from openpilot.cereal import car, log
@@ -28,7 +28,6 @@ from openpilot.selfdrive.controls.lib.drive_helpers import (get_accel_from_plan,
                                                            compute_curve_inner_curvature_assist,
                                                            read_laneless_center_adjust, compute_laneless_center_assist)
 from openpilot.selfdrive.modeld.parse_model_outputs import Parser
-from openpilot.selfdrive.modeld.compile_modeld import make_input_queues, WARP_INPUTS, POLICY_INPUTS
 from openpilot.selfdrive.modeld.fill_model_msg import fill_model_msg, fill_driving_model_data, fill_pose_msg, PublishState
 from openpilot.common.file_chunker import open_file_chunked
 from openpilot.selfdrive.modeld.camera_sync import FrameMeta
@@ -211,6 +210,13 @@ class ModelState:
   prev_desire: np.ndarray  # for tracking the rising edge of the pulse
 
   def __init__(self, cam_w: int, cam_h: int, usbgpu: bool, pkl_path=None, *, enable_shadow=True):
+    from tinygrad.tensor import Tensor
+    from openpilot.selfdrive.modeld.compile_modeld import make_input_queues, WARP_INPUTS, POLICY_INPUTS
+
+    self._Tensor = Tensor
+    self._warp_inputs = WARP_INPUTS
+    self._policy_inputs = POLICY_INPUTS
+
     input_devices = get_tg_input_devices(PROCESS_NAME, usbgpu)
     self.WARP_DEV, self.QUEUE_DEV = input_devices['WARP_DEV'], input_devices['QUEUE_DEV']
     jits = load_oob(open_file_chunked(pkl_path or modeld_pkl_path(usbgpu)))
@@ -224,8 +230,8 @@ class ModelState:
 
     self.frame_skip = ModelConstants.MODEL_RUN_FREQ // ModelConstants.MODEL_CONTEXT_FREQ
     self.input_queues, self.npy = make_input_queues(self.input_shapes, self.frame_skip, device=self.QUEUE_DEV)
-    self.full_frames: dict[str, Tensor] = {}
-    self._blob_cache: dict[int, Tensor] = {}
+    self.full_frames: dict[str, Any] = {}
+    self._blob_cache: dict[int, Any] = {}
     self.parser = Parser()
     self.frame_buf_params = {k: get_nv12_info(cam_w, cam_h) for k in ('img', 'big_img')}
     self.run_policy = jits['run_policy']
@@ -270,13 +276,13 @@ class ModelState:
           dst_y[:src_y_height, :copy_width] = src_y[:, :copy_width]
           dst_uv[:src_uv_height, :copy_width] = src_uv[:, :copy_width]
           frame_data = packed_frame
-        self.full_frames[key] = Tensor(frame_data, device=self.WARP_DEV).realize()
+        self.full_frames[key] = self._Tensor(frame_data, device=self.WARP_DEV).realize()
       else:
         ptr = frame_data.ctypes.data
         # Integrated GPUs can access the VisionIPC ringbuffer directly.
         cache_key = (key, ptr)
         if cache_key not in self._blob_cache:
-          self._blob_cache[cache_key] = Tensor.from_blob(ptr, (yuv_size,), dtype='uint8', device=self.WARP_DEV)
+          self._blob_cache[cache_key] = self._Tensor.from_blob(ptr, (yuv_size,), dtype='uint8', device=self.WARP_DEV)
         self.full_frames[key] = self._blob_cache[cache_key]
 
     # Model decides when action is completed, so desire input is just a pulse triggered on rising edge
@@ -288,13 +294,13 @@ class ModelState:
     self.npy['tfm'][:,:] = transforms['img'][:,:]
     self.npy['big_tfm'][:,:] = transforms['big_img'][:,:]
 
-    warped = self.warp(**{k: self.input_queues[k] for k in WARP_INPUTS}, frame=self.full_frames['img'], big_frame=self.full_frames['big_img'])
+    warped = self.warp(**{k: self.input_queues[k] for k in self._warp_inputs}, frame=self.full_frames['img'], big_frame=self.full_frames['big_img'])
 
     if prepare_only:
       return None
 
     outs, = self.run_policy(
-      **{k: self.input_queues[k] for k in POLICY_INPUTS if k in self.input_queues}, warped=warped
+      **{k: self.input_queues[k] for k in self._policy_inputs if k in self.input_queues}, warped=warped
     )
     model_output = outs.numpy()[0]
     shadow_payload = self.signal_shadow.capture(model_output, self.npy) if self.signal_shadow is not None else None

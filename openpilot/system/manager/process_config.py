@@ -64,8 +64,17 @@ def only_onroad(started: bool, params: Params, CP: car.CarParams) -> bool:
 
 
 def signal_color_observer(started: bool, params: Params, CP: car.CarParams) -> bool:
-  from openpilot.selfdrive.modeld.signal_color_shadow import requested
-  return started and requested()
+  from openpilot.selfdrive.modeld.signal_color_shadow import DIRECTORY, requested
+  if not started or not requested():
+    return False
+  # Do not spawn a ~58 MB idle process when the optional comparison model is
+  # absent, or when Scarab (which disables signal_shadow) is active.
+  if not (DIRECTORY / 'installed.json').is_file():
+    return False
+  from openpilot.common import big_model_catalog as catalog
+  if catalog.internal_id() == 'scarab':
+    return False
+  return True
 
 
 def only_offroad(started: bool, params: Params, CP: car.CarParams) -> bool:

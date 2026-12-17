@@ -159,6 +159,31 @@ from openpilot.common.params import Params
 #from openpilot.selfdrive.selfdrived.events import Events
 #EventName = log.OnroadEvent.EventName
 
+_PARAM_SLOTS_COUNT = 26
+_STANDARD_PARAM_SPECS = (
+  ("AutoCruiseControl", "int", "autoCruiseControl", True, 1.0),
+  ("SoftHoldOnCancel", "bool", "soft_hold_on_cancel", False, 1.0),
+  ("AutoGasTokSpeed", "int", "autoGasTokSpeed", True, 1.0),
+  ("AutoGasCancelSpeed", "int", "autoGasCancelSpeed", True, 1.0),
+  ("AutoGasSyncSpeed", "int", "autoGasSyncSpeed", False, 1.0),
+  ("ApplyModelSpeed", "float", "applyModelSpeed", False, 0.01),
+  ("AutoSpeedUptoRoadSpeedLimit", "float", "autoSpeedUptoRoadSpeedLimit", False, 0.01),
+  ("AutoRoadSpeedAdjust", "float", "autoRoadSpeedAdjust", False, 0.01),
+  ("SpeedFromPCM", "int", "speed_from_pcm", False, 1.0),
+  ("CruiseSpeedUnit", "int", "_cruise_speed_unit", False, 1.0),
+  ("CruiseButtonLongDelay", "int", "_cruise_button_long_delay", False, 1.0),
+  ("CruiseSpeedUnitBasic", "int", "_cruise_speed_unit_basic", False, 1.0),
+  ("PaddleMode", "int", "_paddle_mode", False, 1.0),
+  ("CruiseButtonMode", "int", "_cruise_button_mode", False, 1.0),
+  ("CancelButtonMode", "int", "_cancel_button_mode", False, 1.0),
+  ("LfaButtonMode", "int", "_lfa_button_mode", False, 1.0),
+  ("DisengageOnAccelerator", "bool", "disengage_on_accelerator", False, 1.0),
+  ("AutoRoadSpeedLimitOffset", "int", "autoRoadSpeedLimitOffset", False, 1.0),
+  ("AutoNaviSpeedSafetyFactor", "float", "autoNaviSpeedSafetyFactor", False, 0.01),
+  ("CruiseOnDist", "float", "cruiseOnDist", False, 0.01),
+)
+
+
 class VCruiseCarrot:
   def __init__(self, CP):
     self.CP = CP
@@ -274,46 +299,63 @@ class VCruiseCarrot:
   def _current_speed_for_initial_resume(self):
     return max(self.v_ego_kph_set, self._cruise_speed_min)
 
+  def _read_param_slot(self, slot: int, unit_factor: float) -> None:
+    """Read a single Carrot param slot so 100 Hz card ticks never burst disk I/O."""
+    if slot < len(_STANDARD_PARAM_SPECS):
+      key, kind, attr, scale_by_unit, multiplier = _STANDARD_PARAM_SPECS[slot]
+      if kind == "bool":
+        val = self.params.get_bool(key)
+      elif kind == "int":
+        val = self.params.get_int(key)
+      else:
+        val = self.params.get_float(key)
+      if scale_by_unit:
+        val = val * unit_factor
+      elif multiplier != 1.0:
+        val = val * multiplier
+      setattr(self, attr, val)
+    elif slot == len(_STANDARD_PARAM_SPECS):
+      use_lane_line_speed = self.params.get_int("UseLaneLineSpeed") * unit_factor
+      if getattr(self, "useLaneLineSpeed", None) != use_lane_line_speed:
+        self.useLaneLineSpeedApply = use_lane_line_speed
+      self.useLaneLineSpeed = use_lane_line_speed
+    else:
+      idx = slot - len(_STANDARD_PARAM_SPECS) - 1
+      self._cruise_speed_raw[idx] = self.params.get_float(f"CruiseSpeed{idx + 1}") * unit_factor
+
+  def _rebuild_cruise_speed_table(self) -> None:
+    cruiseSpeed1, cruiseSpeed2, cruiseSpeed3, cruiseSpeed4, cruiseSpeed5 = self._cruise_speed_raw
+    if cruiseSpeed1 <= 0:
+      n_road = getattr(self, "nRoadLimitSpeed", 0)
+      offset = getattr(self, "autoRoadSpeedLimitOffset", 0)
+      if offset < 0:
+        cruiseSpeed1 = n_road * getattr(self, "autoNaviSpeedSafetyFactor", 1.0)
+      else:
+        cruiseSpeed1 = n_road + offset
+    self._cruise_speed_table = [cruiseSpeed1, cruiseSpeed2, cruiseSpeed3, cruiseSpeed4, cruiseSpeed5]
+
   def update_params(self, is_metric):
     unit_factor = 1.0 if is_metric else CV.MPH_TO_KPH
-    if self.frame % 10 == 0:
-      self.autoCruiseControl = self.params.get_int("AutoCruiseControl") * unit_factor
-      self.soft_hold_on_cancel = self.params.get_bool("SoftHoldOnCancel")
-      self.autoGasTokSpeed = self.params.get_int("AutoGasTokSpeed") * unit_factor
-      self.autoGasCancelSpeed = self.params.get_int("AutoGasCancelSpeed") * unit_factor
-      self.autoGasSyncSpeed = self.params.get_int("AutoGasSyncSpeed")
-      self.applyModelSpeed = self.params.get_float("ApplyModelSpeed") * 0.01
-      self.autoSpeedUptoRoadSpeedLimit = self.params.get_float("AutoSpeedUptoRoadSpeedLimit") * 0.01
-      self.autoRoadSpeedAdjust = self.params.get_float("AutoRoadSpeedAdjust") * 0.01
+    if not hasattr(self, "_cruise_speed_raw"):
+      self._cruise_speed_raw = [0.0] * 5
 
-      useLaneLineSpeed = self.params.get_int("UseLaneLineSpeed") * unit_factor
-      if self.useLaneLineSpeed != useLaneLineSpeed:
-        self.useLaneLineSpeedApply = useLaneLineSpeed
-      self.useLaneLineSpeed = useLaneLineSpeed
+    metric_flag = bool(is_metric)
+    if not getattr(self, "_params_initialized", False) or getattr(self, "_params_metric_last", metric_flag) != metric_flag:
+      for slot in range(_PARAM_SLOTS_COUNT):
+        self._read_param_slot(slot, unit_factor)
+      self._params_initialized = True
+      self._param_poll_idx = 0
+      self._params_metric_last = metric_flag
+      self._rebuild_cruise_speed_table()
+      return
 
-      self.speed_from_pcm = self.params.get_int("SpeedFromPCM")
-      self._cruise_speed_unit = self.params.get_int("CruiseSpeedUnit")
-      self._cruise_button_long_delay = self.params.get_int("CruiseButtonLongDelay")
-      self._cruise_speed_unit_basic = self.params.get_int("CruiseSpeedUnitBasic")
-      self._paddle_mode = self.params.get_int("PaddleMode")
-      self._cruise_button_mode = self.params.get_int("CruiseButtonMode")
-      self._cancel_button_mode = self.params.get_int("CancelButtonMode")
-      self._lfa_button_mode = self.params.get_int("LfaButtonMode")
-      self.disengage_on_accelerator = self.params.get_bool("DisengageOnAccelerator")
-      self.autoRoadSpeedLimitOffset = self.params.get_int("AutoRoadSpeedLimitOffset")
-      self.autoNaviSpeedSafetyFactor = self.params.get_float("AutoNaviSpeedSafetyFactor") * 0.01
-      self.cruiseOnDist = self.params.get_float("CruiseOnDist") * 0.01
-      cruiseSpeed1 = self.params.get_float("CruiseSpeed1") * unit_factor
-      cruiseSpeed2 = self.params.get_float("CruiseSpeed2") * unit_factor
-      cruiseSpeed3 = self.params.get_float("CruiseSpeed3") * unit_factor
-      cruiseSpeed4 = self.params.get_float("CruiseSpeed4") * unit_factor
-      cruiseSpeed5 = self.params.get_float("CruiseSpeed5") * unit_factor
-      if cruiseSpeed1 <= 0:
-        if self.autoRoadSpeedLimitOffset < 0:
-          cruiseSpeed1 = self.nRoadLimitSpeed * self.autoNaviSpeedSafetyFactor
-        else:
-          cruiseSpeed1 = self.nRoadLimitSpeed + self.autoRoadSpeedLimitOffset
-      self._cruise_speed_table = [cruiseSpeed1, cruiseSpeed2, cruiseSpeed3, cruiseSpeed4, cruiseSpeed5]
+    if self.frame % 4 == 0:
+      idx = getattr(self, "_param_poll_idx", 0) % _PARAM_SLOTS_COUNT
+      self._read_param_slot(idx, unit_factor)
+      self._param_poll_idx = (idx + 1) % _PARAM_SLOTS_COUNT
+
+    if self.frame % 10 == 0 or self.frame % 4 == 0:
+      self._rebuild_cruise_speed_table()
 
   def _update_carrot_man(self, sm):
     carrot_man = get_carrot_man(sm)

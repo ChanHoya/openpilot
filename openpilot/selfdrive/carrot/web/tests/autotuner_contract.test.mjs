@@ -495,5 +495,105 @@ test("Comprehensive longitudinal + lateral + Drive Report quality integration in
   assert.ok(angleRes.recommendedParams.some(p => p.name === "AutoCurveSpeedFactor"));
 });
 
+test("buildUserPrompt compacts large paramDescriptions and callAiTuner retries empty Gemini reasoning responses without responseSchema", async () => {
+  const bigParams = {};
+  const bigDescs = {};
+  for (let i = 0; i < 60; i++) {
+    bigParams[`HudWidgetOption${i}`] = String(i);
+    bigDescs[`HudWidgetOption${i}`] = { title: `Widget ${i}`, descr: "UI option" };
+  }
+  bigParams.CruiseMaxVals1 = "145";
+  bigParams.SteerRatioRate = "100";
+  bigDescs.CruiseMaxVals1 = { title: "CruiseMaxVals1", descr: "10km/h accel limit" };
+  bigDescs.SteerRatioRate = { title: "SteerRatioRate", descr: "Steer ratio" };
+
+  const telemetry = {
+    route: "0000018e--87990d1619",
+    segmentCount: 21,
+    stats: { maxTargetAccel: 1.58, minAccel: -2.31 },
+    episodes: [],
+    currentParams: bigParams,
+    paramDescriptions: bigDescs,
+    driveReportQuality: {
+      source: "matched_drive_report",
+      sampledSegments: 8,
+      totalSegments: 21,
+      reference: { report_id: "20261218_150339", score: 74, grade: "B" },
+      computed: { score: 88, grade: "A" },
+      matchedReport: { report_id: "20261218_150339", score: 74, grade: "B" },
+      modelHealth: { model_label: "Scarab", status: "PASS" },
+    },
+  };
+
+  const compactPrompt = buildUserPrompt(telemetry, "", { lang: "en" });
+  assert.match(compactPrompt, /CruiseMaxVals1/);
+  assert.match(compactPrompt, /SteerRatioRate/);
+  assert.doesNotMatch(compactPrompt, /HudWidgetOption59/);
+  assert.doesNotMatch(compactPrompt, /"matchedReport":/);
+
+  const calls = [];
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    calls.push(body);
+    if (calls.length === 1) {
+      return {
+        ok: true,
+        status: 200,
+        async json() {
+          return {
+            candidates: [{
+              finishReason: "MAX_TOKENS",
+              content: { parts: [{ thought: true, text: "internal thoughts exhausted budget" }] },
+            }],
+          };
+        },
+      };
+    }
+    return {
+      ok: true,
+      status: 200,
+      async json() {
+        return {
+          candidates: [{
+            finishReason: "STOP",
+            content: {
+              parts: [{
+                text: JSON.stringify({
+                  summary: "Combined Gemini analysis succeeded",
+                  rootCause: "Refined longitudinal and lateral parameters",
+                  recommendedParams: [
+                    { name: "SteerRatioRate", current: "100", recommended: "98", reason: "Sharpen curve angle tracking" },
+                  ],
+                }),
+              }],
+            },
+          }],
+        };
+      },
+    };
+  };
+
+  try {
+    const aiRes = await callAiTuner(
+      telemetry,
+      "Aggressive Lead Catch-up",
+      { provider: "gemini", model: "gemini-4-neon", apiKey: "test-key" },
+      null,
+      { lang: "en" },
+    );
+    assert.equal(calls.length, 2);
+    assert.equal(calls[0].generationConfig.maxOutputTokens, 16384);
+    assert.ok(calls[0].generationConfig.responseSchema);
+    assert.equal(calls[1].generationConfig.maxOutputTokens, 16384);
+    assert.equal(calls[1].generationConfig.responseSchema, undefined);
+    assert.equal(aiRes.summary, "Combined Gemini analysis succeeded");
+    assert.equal(aiRes.recommendedParams[0].name, "SteerRatioRate");
+    assert.equal(aiRes.driveQuality.score, 74);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
 
 

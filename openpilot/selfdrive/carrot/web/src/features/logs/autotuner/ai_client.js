@@ -384,6 +384,32 @@ JSON Schema:
 
 export const SYSTEM_PROMPT = buildSystemPrompt("ko");
 
+const _TUNING_PARAM_KEY_RE = /^(Cruise|TFollow|DynamicTFollow|EnableSpeedTF|AChange|Radar|Long|Stop|Lead|Turn|AutoCurve|ModelTurn|MapTurn|Lat|Steer|Accel|Brake|Eco|Jerk|RoadEdge|Lane|Speed|VTurn|Mpc|Pid)/i;
+
+function _filterTuningParams(obj) {
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) return obj || {};
+  const keys = Object.keys(obj);
+  if (keys.length <= 40) return obj;
+  const filtered = {};
+  for (const k of keys) {
+    if (_TUNING_PARAM_KEY_RE.test(k)) {
+      filtered[k] = obj[k];
+    }
+  }
+  return Object.keys(filtered).length > 0 ? filtered : obj;
+}
+
+function _compactDriveQualityForPrompt(dq) {
+  if (!dq || typeof dq !== "object") return null;
+  return {
+    source: dq.source,
+    sampledSegments: dq.sampledSegments,
+    totalSegments: dq.totalSegments,
+    reference: dq.reference,
+    modelHealth: dq.modelHealth,
+  };
+}
+
 export function buildUserPrompt(telemetryData, userIssueText, options = {}) {
   const lang = getActiveLanguage(options);
   const includeOverrides = options.includeDriverOverride !== undefined
@@ -403,7 +429,7 @@ export function buildUserPrompt(telemetryData, userIssueText, options = {}) {
   if (telemetryData?.driveReportQuality) {
     driveQualitySection = `
 ### DRIVE REPORT QUALITY REFERENCE:
-${JSON.stringify(telemetryData.driveReportQuality, null, 2)}
+${JSON.stringify(_compactDriveQualityForPrompt(telemetryData.driveReportQuality))}
 `;
   }
 
@@ -411,7 +437,7 @@ ${JSON.stringify(telemetryData.driveReportQuality, null, 2)}
   if (telemetryData?.longitudinalAnalysis) {
     longAnalysisSection = `
 ### LONGITUDINAL CONTROL DIAGNOSTICS:
-${JSON.stringify(telemetryData.longitudinalAnalysis, null, 2)}
+${JSON.stringify(telemetryData.longitudinalAnalysis)}
 `;
   }
 
@@ -419,7 +445,7 @@ ${JSON.stringify(telemetryData.longitudinalAnalysis, null, 2)}
   if (telemetryData?.lateralAnalysis) {
     latAnalysisSection = `
 ### LATERAL CONTROL DIAGNOSTICS:
-${JSON.stringify(telemetryData.lateralAnalysis, null, 2)}
+${JSON.stringify(telemetryData.lateralAnalysis)}
 `;
   }
 
@@ -434,10 +460,11 @@ Note: Driver overrides represent direct driver dissatisfaction with automated be
   }
 
   let paramDescSection = "";
-  if (telemetryData?.paramDescriptions && Object.keys(telemetryData.paramDescriptions).length > 0) {
+  const filteredParamDescs = _filterTuningParams(telemetryData?.paramDescriptions);
+  if (filteredParamDescs && Object.keys(filteredParamDescs).length > 0) {
     paramDescSection = `
 ### ACTIVE PARAMETER DEFINITIONS & SPECIFICATIONS:
-${JSON.stringify(telemetryData.paramDescriptions, null, 2)}
+${JSON.stringify(filteredParamDescs)}
 `;
   }
 
@@ -463,7 +490,7 @@ Key Notable Episodes:
 ${JSON.stringify(telemetryData.episodes || [], null, 2)}
 
 Current Active Vehicle Parameters:
-${JSON.stringify(telemetryData.currentParams || {}, null, 2)}
+${JSON.stringify(_filterTuningParams(telemetryData.currentParams))}
 ${paramDescSection}${codeReferenceSection}
 ### USER COMPLAINT / ISSUE DESCRIPTION:
 ${userText}
@@ -1549,82 +1576,113 @@ export async function callAiTuner(telemetryData, userIssueText, config, signal =
   const userContent = buildUserPrompt(telemetryData, userIssueText, { ...options, lang });
   let responseText = "";
 
+  let emptyDiagnosticReason = "";
+
   if (providerKey === "gemini") {
     const url = provider.endpoint.replace("{model}", model).replace("{key}", apiKey);
-    const reqBody = {
-      systemInstruction: {
-        parts: [{ text: systemPrompt }]
-      },
-      contents: [
-        { role: "user", parts: [{ text: userContent }] }
-      ],
-      generationConfig: {
-        temperature: 0.1,
-        maxOutputTokens: 3600,
-        responseMimeType: "application/json",
-        responseSchema: {
+    const isHighBudgetGemini = /gemini-(2\.5|3|4|exp)|thinking|pro|neon/i.test(model);
+    const maxOutputTokens = isHighBudgetGemini ? 16384 : 8192;
+    const responseSchema = {
+      type: "OBJECT",
+      properties: {
+        summary: { type: "STRING" },
+        rootCause: { type: "STRING" },
+        longitudinalReview: {
           type: "OBJECT",
           properties: {
-            summary: { type: "STRING" },
-            rootCause: { type: "STRING" },
-            longitudinalReview: {
-              type: "OBJECT",
-              properties: {
-                status: { type: "STRING" },
-                headline: { type: "STRING" },
-                details: { type: "STRING" },
-                strengths: { type: "ARRAY", items: { type: "STRING" } },
-                improvements: { type: "ARRAY", items: { type: "STRING" } },
-              }
+            status: { type: "STRING" },
+            headline: { type: "STRING" },
+            details: { type: "STRING" },
+            strengths: { type: "ARRAY", items: { type: "STRING" } },
+            improvements: { type: "ARRAY", items: { type: "STRING" } },
+          }
+        },
+        lateralReview: {
+          type: "OBJECT",
+          properties: {
+            status: { type: "STRING" },
+            headline: { type: "STRING" },
+            details: { type: "STRING" },
+            strengths: { type: "ARRAY", items: { type: "STRING" } },
+            improvements: { type: "ARRAY", items: { type: "STRING" } },
+          }
+        },
+        recommendedParams: {
+          type: "ARRAY",
+          items: {
+            type: "OBJECT",
+            properties: {
+              name: { type: "STRING" },
+              current: { type: "STRING" },
+              recommended: { type: "STRING" },
+              reason: { type: "STRING" }
             },
-            lateralReview: {
-              type: "OBJECT",
-              properties: {
-                status: { type: "STRING" },
-                headline: { type: "STRING" },
-                details: { type: "STRING" },
-                strengths: { type: "ARRAY", items: { type: "STRING" } },
-                improvements: { type: "ARRAY", items: { type: "STRING" } },
-              }
-            },
-            recommendedParams: {
-              type: "ARRAY",
-              items: {
-                type: "OBJECT",
-                properties: {
-                  name: { type: "STRING" },
-                  current: { type: "STRING" },
-                  recommended: { type: "STRING" },
-                  reason: { type: "STRING" }
-                },
-                required: ["name", "recommended", "reason"]
-              }
-            }
-          },
-          required: ["summary", "rootCause", "recommendedParams"]
+            required: ["name", "recommended", "reason"]
+          }
         }
       },
+      required: ["summary", "rootCause", "recommendedParams"]
     };
 
-    const res = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(reqBody),
-      signal,
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      throw new Error(data?.error?.message || `Gemini API 호출 실패 (HTTP ${res.status})`);
-    }
+    const extractGeminiText = (data) => {
+      const candidate = data?.candidates?.[0] || {};
+      const parts = Array.isArray(candidate?.content?.parts) ? candidate.content.parts : [];
+      const nonThought = parts
+        .filter((p) => !p.thought && typeof p.text === "string" && p.text.trim().length > 0)
+        .map((p) => p.text)
+        .join("");
+      if (nonThought.trim()) return nonThought;
 
-    const candidates = data?.candidates || [];
-    const parts = candidates[0]?.content?.parts || [];
-    const nonThoughtParts = parts.filter((p) => !p.thought && typeof p.text === "string");
-    if (nonThoughtParts.length > 0) {
-      responseText = nonThoughtParts.map((p) => p.text).join("");
-    } else {
-      responseText = parts.map((p) => p.text || "").join("");
+      // Some reasoning models omit explicit non-thought boundaries or embed JSON in text
+      const anyText = parts
+        .filter((p) => typeof p.text === "string" && p.text.trim().length > 0)
+        .map((p) => p.text)
+        .join("");
+      if (anyText.includes("{") && anyText.includes("}")) {
+        return anyText;
+      }
+      return "";
+    };
+
+    const callGeminiOnce = async (useSchema) => {
+      const generationConfig = {
+        temperature: 0.1,
+        maxOutputTokens,
+        responseMimeType: "application/json",
+      };
+      if (useSchema) {
+        generationConfig.responseSchema = responseSchema;
+      }
+      const reqBody = {
+        systemInstruction: {
+          parts: [{ text: systemPrompt }]
+        },
+        contents: [
+          { role: "user", parts: [{ text: userContent }] }
+        ],
+        generationConfig,
+      };
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(reqBody),
+        signal,
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data?.error?.message || `Gemini API 호출 실패 (HTTP ${res.status})`);
+      }
+      const reason = data?.candidates?.[0]?.finishReason || data?.promptFeedback?.blockReason || "";
+      return { text: extractGeminiText(data), reason };
+    };
+
+    let attempt = await callGeminiOnce(true);
+    if (!attempt.text.trim()) {
+      // Retry once without strict responseSchema (helps reasoning models that stall or exhaust tokens on nested schemas)
+      attempt = await callGeminiOnce(false);
     }
+    responseText = attempt.text;
+    emptyDiagnosticReason = attempt.reason;
 
   } else if (providerKey === "openai" || providerKey === "grok" || providerKey === "custom") {
     const url = providerKey === "custom" && config.customEndpoint ? config.customEndpoint : provider.endpoint;
@@ -1675,6 +1733,9 @@ export async function callAiTuner(telemetryData, userIssueText, config, signal =
     responseText = data?.content?.[0]?.text || "";
   }
 
-  if (!responseText) throw new Error("AI 응답이 비어있습니다.");
+  if (!responseText || !responseText.trim()) {
+    const reasonSuffix = emptyDiagnosticReason ? ` (finishReason: ${emptyDiagnosticReason})` : "";
+    throw new Error(`AI 응답이 비어있습니다${reasonSuffix}. 무료 분석 모드나 다른 모델을 시도해주세요.`);
+  }
   return extractJsonFromResponse(responseText, telemetryData, { ...options, lang });
 }

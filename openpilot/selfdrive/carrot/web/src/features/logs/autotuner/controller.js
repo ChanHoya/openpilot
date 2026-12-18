@@ -516,18 +516,18 @@ function bindEvents(root, state, speechCtrl) {
         });
       }
 
-      // Safety timeout: abort after 35 seconds if network or AI stalls
+      // Safety timeout: abort after 75 seconds if network or reasoning AI stalls
       const safetyTimeout = setTimeout(() => {
         if (activeAbortController) {
           activeAbortController.abort();
           activeAbortController = null;
           resultContainer.innerHTML = `
             <div style="background: rgba(255, 71, 87, 0.15); border: 1px solid #ff4757; padding: 10px; border-radius: 6px; color: #ff6b81; font-size: 12px; margin-top: 6px;">
-              <strong>⏱️ ${t("timeout", "시간 초과")}:</strong> ${t("ai_tuning_analyzing", "AI 응답 시간이 초과되었습니다 (35초).")}
+              <strong>⏱️ ${t("timeout", "시간 초과")}:</strong> ${t("ai_tuning_analyzing", "AI 응답 시간이 초과되었습니다 (75초).")}
             </div>`;
           btnStart.disabled = false;
         }
-      }, 35000);
+      }, 75000);
 
       try {
         // Step 1: Extract telemetry from server

@@ -32,6 +32,7 @@ from openpilot.selfdrive.modeld.fill_model_msg import fill_model_msg, fill_drivi
 from openpilot.common.file_chunker import open_file_chunked
 from openpilot.selfdrive.modeld.camera_sync import FrameMeta
 from openpilot.selfdrive.modeld.camera_gap import CameraGapTrace
+from openpilot.selfdrive.modeld.parallax import policy as parallax
 from openpilot.selfdrive.modeld.constants import ModelConstants, Plan
 from openpilot.selfdrive.navigation.map_client import MapInput
 from openpilot.selfdrive.modeld.signal_shadow import ShadowClient
@@ -502,6 +503,7 @@ def main(demo=False):
 
   # messaging
   pm = PubMaster(["modelV2", "drivingModelData", "cameraOdometry"])
+  parallax_enabled = parallax.prepare(cloudlog)
   sm = SubMaster(["deviceState", "carState", "roadCameraState", "liveCalibration", "driverMonitoringState", "carControl",
                   "controlsState", "selfdriveState", "livePose", "liveDelay", "carrotMan", "radarState",
                   "navInstructionCarrot", "navRoute"])
@@ -517,7 +519,7 @@ def main(demo=False):
 
   model_transform_main = np.zeros((3, 3), dtype=np.float32)
   model_transform_extra = np.zeros((3, 3), dtype=np.float32)
-  live_calib_seen = False
+  live_calib_seen = calib_done = False
   buf_main, buf_extra = None, None
   meta_main = FrameMeta()
   meta_extra = FrameMeta()
@@ -643,6 +645,11 @@ def main(demo=False):
     inputs.update(nav_input.update(model, sm, v_ego))
 
     inference_started = time.monotonic()
+    if parallax_enabled:
+      px_mode = params.get_int('CarrotCruiseMode')
+      px_calibrated = use_extra_client and calib_done and not prepare_only
+      if hasattr(model, 'parallax_input'):
+        model.parallax_input = parallax.request(px_mode, sm, meta_main, meta_extra, px_calibrated, inference_started)
     mt1 = time.perf_counter()
     camera_age_at_run_ms = (inference_started - meta_main.timestamp_eof * 1e-9) * 1000
     inference_cpu_start = time.thread_time()
@@ -726,6 +733,8 @@ def main(demo=False):
         lane_change_prob=lane_change_prob_act,
         laneless_center_adjust=laneless_center_adjust,
       )
+      if parallax_enabled:
+        parallax.publish(model_output, action, px_mode, sm, meta_main, meta_extra, px_calibrated, inference_started)
       prev_action = action
       fill_model_msg(modelv2_send, model_output, action,
                      publish_state, meta_main.frame_id, meta_extra.frame_id, frame_id,

@@ -471,6 +471,28 @@ test("Comprehensive longitudinal + lateral + Drive Report quality integration in
   const op1Res = await callAiTuner(op1Telemetry, "", { provider: "free" }, null, { lang: "ko" });
   assert.ok(!op1Res.recommendedParams.some(p => p.name.startsWith("CruiseMaxVals")));
   assert.ok(op1Res.recommendedParams.some(p => p.name === "LongitudinalPersonality"));
+
+  // Verify angle-steering vehicles avoid LateralTorque* and instead tune SteerRatioRate/SteerActuatorDelay/AutoCurveSpeedFactor
+  const angleTelemetry = {
+    ...richTelemetry,
+    currentParams: {
+      ...richTelemetry.currentParams,
+      TurnSpeedControlMode: "1",
+      AutoCurveSpeedFactor: "100",
+      SteerRatioRate: "100",
+      SteerActuatorDelay: "30",
+    },
+    lateralAnalysis: {
+      ...richTelemetry.lateralAnalysis,
+      steerControlType: "angle",
+      findings: ["high_steer_tracking_error", "curve_steer_saturation", "high_lat_accel_peak"],
+    },
+  };
+  const angleRes = await callAiTuner(angleTelemetry, "", { provider: "free" }, null, { lang: "ko" });
+  assert.ok(!angleRes.recommendedParams.some(p => p.name.startsWith("LateralTorque")));
+  assert.ok(angleRes.recommendedParams.some(p => p.name === "SteerRatioRate"));
+  assert.ok(angleRes.recommendedParams.some(p => p.name === "SteerActuatorDelay"));
+  assert.ok(angleRes.recommendedParams.some(p => p.name === "AutoCurveSpeedFactor"));
 });
 
 

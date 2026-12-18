@@ -343,7 +343,8 @@ Key Parameter & Architecture Rules for CarrotPilot:
 - LongitudinalControlMode:
   * 0: CarrotPilot longitudinal control (uses CruiseMaxVals*, DynamicTFollow, TFollowGap*, AChangeCostStarting, StoppingAccel, StopDistanceCarrot).
   * 1: openpilot 1.0 stock longitudinal + Korean speed camera/bump cap (hybrid). When 1, Carrot-only longitudinal parameters are bypassed; use LongitudinalPersonality (0~2/3) to tune follow gap/aggressiveness.
-- LateralTorqueKpV, LateralTorqueKiV, LateralTorqueKf, LateralTorqueFriction, LateralTorqueAccelFactor: Steering torque tuning parameters.
+- LateralTorqueKpV, LateralTorqueKiV, LateralTorqueKf, LateralTorqueFriction, LateralTorqueAccelFactor: Steering torque tuning parameters (only effective for torque steering cars).
+- Steer Control Type Rule: Check \`lateralAnalysis.steerControlType\`. When set to \`angle\` (CANFD angle-steering cars such as Genesis G80 FL), do NOT recommend torque-only parameters (\`LateralTorque*\`); instead tune \`SteerActuatorDelay\`, \`SteerRatioRate\`, or curve speed parameters (\`TurnSpeedControlMode\`, \`AutoCurveSpeedFactor\`).
 - SteerActuatorDelay: Lateral actuator delay in hundredths of sec (e.g. 30 = 0.30s).
 - SteerRatioRate: Steer ratio percentage (default 100).
 
@@ -854,20 +855,49 @@ function _appendFindingBasedParams(recommendedParams, telemetryData, currentPara
     });
   }
 
+  const isAngleSteer = String(lat.steerControlType || "").toLowerCase() === "angle";
+
   if (latFindings.includes("high_steer_tracking_error") || latFindings.includes("curve_steer_saturation")) {
-    const curAccelFactor = Number(currentParams.LateralTorqueAccelFactor ?? 2500);
+    if (isAngleSteer) {
+      const curRatioRate = Number(currentParams.SteerRatioRate ?? 100);
+      _pushUniqueParam(recommendedParams, {
+        name: "SteerRatioRate",
+        current: String(curRatioRate),
+        recommended: String(Math.max(92, curRatioRate - 2)),
+        reason: lang === "en"
+          ? "In angle-steering vehicles, slightly lowers SteerRatioRate to sharpen curve angle response without using torque-only parameters."
+          : lang === "zh"
+          ? "角度转向车型中微调 SteerRatioRate 以提升弯道转向角响应（不使用力矩专属参数）。"
+          : "조향각 제어(angle) 차량이므로 토크 전용 파라미터 대신 SteerRatioRate를 소폭 낮춰 코너 조향각 추종 반응을 개선합니다.",
+      });
+    } else {
+      const curAccelFactor = Number(currentParams.LateralTorqueAccelFactor ?? 2500);
+      _pushUniqueParam(recommendedParams, {
+        name: "LateralTorqueAccelFactor",
+        current: String(curAccelFactor),
+        recommended: String(Math.min(3500, curAccelFactor + 150)),
+        reason: lang === "en"
+          ? "Boosts lateral acceleration feedforward torque to cut curve tracking error and outer push."
+          : lang === "zh"
+          ? "增强横向加速度前馈力矩，降低弯道轨迹偏差与外推现象。"
+          : "코너 조향 추종 오차·포화를 줄이기 위해 횡가속 토크 피드포워드를 보강합니다.",
+      });
+    }
+  }
+  if (latFindings.includes("high_lat_accel_peak") && [1, 2].includes(Number(currentParams.TurnSpeedControlMode))) {
+    const curCurveFactor = Number(currentParams.AutoCurveSpeedFactor ?? 100);
     _pushUniqueParam(recommendedParams, {
-      name: "LateralTorqueAccelFactor",
-      current: String(curAccelFactor),
-      recommended: String(Math.min(3500, curAccelFactor + 150)),
+      name: "AutoCurveSpeedFactor",
+      current: String(curCurveFactor),
+      recommended: String(Math.max(80, curCurveFactor - 5)),
       reason: lang === "en"
-        ? "Boosts lateral acceleration feedforward torque to cut curve tracking error and outer push."
+        ? "Reduces curve target speed slightly to calm high lateral acceleration peaks in corners."
         : lang === "zh"
-        ? "增强横向加速度前馈力矩，降低弯道轨迹偏差与外推现象。"
-        : "코너 조향 추종 오차·포화를 줄이기 위해 횡가속 토크 피드포워드를 보강합니다.",
+        ? "微调弯道目标车速系数，降低弯道横向加速度峰值。"
+        : "코너 횡가속 피크를 완화하고 안정적인 선회 속도를 확보하기 위해 AutoCurveSpeedFactor를 소폭 낮춥니다.",
     });
   }
-  if (latFindings.includes("lane_center_bias") || latFindings.includes("driver_steer_override")) {
+  if (latFindings.includes("lane_center_bias") || latFindings.includes("driver_steer_override") || (isAngleSteer && latFindings.includes("high_steer_tracking_error"))) {
     const curDelay = Number(currentParams.SteerActuatorDelay ?? 30);
     _pushUniqueParam(recommendedParams, {
       name: "SteerActuatorDelay",

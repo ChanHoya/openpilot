@@ -495,18 +495,27 @@ def _find_matched_drive_report(
   if seg_end < seg_start:
     seg_end = seg_start
 
+  # Pre-NTP boot segments can record an early wall clock timestamp before GPS/NTP sync,
+  # inflating (seg_end - seg_start) across hours. Clamp start to end-anchored segment span.
+  expected_seg_span = max(len(selected_folders) * 90.0, 300.0) + 300.0
+  seg_true_start = (
+    max(0.0, float(seg_end) - max(len(selected_folders), 1) * 65.0)
+    if (seg_end - seg_start) > expected_seg_span
+    else float(seg_start)
+  )
+  seg_end_f = float(seg_end)
+
   try:
     report_store = store or DriveReportStore()
     reports = report_store.list_reports(limit=50, include_full=True)
   except Exception:
     return None
 
-  best_overlap = 0.0
-  best_overlap_dist = 1e18
+  best_overlap_key: tuple[int, float, float] | None = None
   best_overlap_report: dict[str, Any] | None = None
   best_nearby_dist = 1e18
   best_nearby_report: dict[str, Any] | None = None
-  seg_mid = 0.5 * (seg_start + seg_end)
+  seg_mid = 0.5 * (seg_true_start + seg_end_f)
 
   for rep in reports:
     if not isinstance(rep, dict) or not rep.get("report_id"):
@@ -518,17 +527,25 @@ def _find_matched_drive_report(
     if rep_end < rep_start:
       rep_end = rep_start
 
-    overlap = min(seg_end + 180.0, rep_end) - max(seg_start - 180.0, rep_start)
-    rep_mid = 0.5 * (rep_start + rep_end)
+    # Pre-NTP report start fix: if (rep_end - rep_start) far exceeds actual driven duration_s,
+    # anchor window to rep_end - duration_s so one report cannot shadow earlier routes of the day.
+    rep_dur = max(60.0, float(rep.get("duration_s") or 0.0))
+    rep_true_start = max(0.0, rep_end - rep_dur) if (rep_end - rep_start) > (rep_dur * 1.5 + 300.0) else rep_start
+
+    overlap = min(seg_end_f + 120.0, rep_end + 120.0) - max(seg_true_start - 120.0, rep_true_start - 120.0)
+    rep_mid = 0.5 * (rep_true_start + rep_end)
+    end_dist = abs(rep_end - seg_end_f)
     mid_dist = abs(rep_mid - seg_mid)
 
     if overlap > 0.0:
-      if overlap > best_overlap or (abs(overlap - best_overlap) < 1e-6 and mid_dist < best_overlap_dist):
-        best_overlap = overlap
-        best_overlap_dist = mid_dist
+      # Prefer reports ending close to the route end (smallest end_dist), then largest overlap
+      near_end_bucket = 1 if end_dist <= 300.0 else 0
+      key = (near_end_bucket, -end_dist if near_end_bucket else overlap, overlap)
+      if best_overlap_key is None or key > best_overlap_key:
+        best_overlap_key = key
         best_overlap_report = rep
-    elif mid_dist <= 900.0 and mid_dist < best_nearby_dist:
-      best_nearby_dist = mid_dist
+    elif min(end_dist, mid_dist) <= 600.0 and end_dist < best_nearby_dist:
+      best_nearby_dist = end_dist
       best_nearby_report = rep
 
   chosen = best_overlap_report or best_nearby_report

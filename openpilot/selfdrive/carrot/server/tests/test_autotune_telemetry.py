@@ -317,3 +317,50 @@ def test_find_matched_drive_report_and_comprehensive_analysis(tmp_path):
   assert "lane_center_bias" in lat["findings"]
 
 
+def test_find_matched_drive_report_handles_pre_ntp_clock_jumps(tmp_path):
+  from openpilot.selfdrive.carrot.drive_report import DriveReportStore
+
+  store = DriveReportStore(base_dir=tmp_path)
+  # Mimic real comma 3X pre-NTP started_at (~22:32 previous day) while ended_at & duration_s are accurate
+  store.save_report({
+    "report_id": "20261218_134301",
+    "started_at": 1797514340.0,
+    "ended_at": 1797568981.0,
+    "duration_s": 1045.3,
+    "score": 83,
+    "grade": "A",
+  })
+  store.save_report({
+    "report_id": "20261218_135304",
+    "started_at": 1797514340.0,
+    "ended_at": 1797569584.0,
+    "duration_s": 415.1,
+    "score": 82,
+    "grade": "A",
+  })
+  store.save_report({
+    "report_id": "20261218_150339",
+    "started_at": 1797514340.0,
+    "ended_at": 1797573819.0,
+    "duration_s": 1276.3,
+    "score": 74,
+    "grade": "B",
+  })
+
+  # Route 18c (20 segs, pre-NTP start at 1797514299, ends at 1797568979) -> must match 20261218_134301
+  with patch.object(autotune, "route_time_bounds", return_value=(1797514299, 1797568979)):
+    m1 = autotune._find_matched_drive_report([f"0000018c--ceb98495a1--{i}" for i in range(20)], store=store)
+    assert m1 is not None and m1["report_id"] == "20261218_134301"
+
+  # Route 18d (9 segs, ends at 1797569588) -> must match 20261218_135304
+  with patch.object(autotune, "route_time_bounds", return_value=(1797514300, 1797569588)):
+    m2 = autotune._find_matched_drive_report([f"0000018d--44843aaada--{i}" for i in range(9)], store=store)
+    assert m2 is not None and m2["report_id"] == "20261218_135304"
+
+  # Route 18e (22 segs, ends at 1797573815) -> must match 20261218_150339
+  with patch.object(autotune, "route_time_bounds", return_value=(1797514299, 1797573815)):
+    m3 = autotune._find_matched_drive_report([f"0000018e--87990d1619--{i}" for i in range(22)], store=store)
+    assert m3 is not None and m3["report_id"] == "20261218_150339"
+
+
+

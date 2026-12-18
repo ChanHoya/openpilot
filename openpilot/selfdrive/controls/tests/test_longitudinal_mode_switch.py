@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from types import SimpleNamespace as NS
+import warnings
 
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
@@ -124,7 +125,10 @@ def test_web_api_blocks_mid_drive_mode_switch_and_soft_resets_when_parked(monkey
     monkeypatch.setattr(params_feature, "append_param_change", lambda *a, **k: None)
 
     app = web.Application()
-    app["realtime_broker"] = NS(last_snapshot=snapshot)
+    with warnings.catch_warnings():
+      if hasattr(web, "NotAppKeyWarning"):
+        warnings.simplefilter("ignore", web.NotAppKeyWarning)
+      app["realtime_broker"] = NS(last_snapshot=snapshot)
     app.router.add_post("/api/param_set", params_feature.api_param_set)
 
     async with TestClient(TestServer(app)) as client:
@@ -232,3 +236,84 @@ def test_ui_toggles_longitudinal_mode_confirm_and_soft_reset(monkeypatch):
   dialogs[-1].callback(FakeDialogResult.CONFIRM)
   assert params_state["mode"] == 1
   assert params_state["cycle_requested"] is True
+
+
+def test_web_api_refreshes_stale_broker_and_uses_is_onroad_fallback(monkeypatch):
+  from openpilot.selfdrive.carrot.server.features import params as params_feature
+
+  async def _run():
+    state = {"mode": 0, "cycle_requested": False, "is_onroad": True, "polls": 0}
+    stale_snapshot = {
+      "services": {
+        "deviceState": {"started": True},
+        "selfdriveState": {"enabled": False},
+        "controlsState": {"enabled": False},
+        "carState": {"gearShifter": "drive", "vEgo": 12.0},
+      }
+    }
+
+    class FakeBroker:
+      def __init__(self):
+        self.last_snapshot = stale_snapshot
+        self.age = 5000
+
+      def snapshot_age_ms(self):
+        return self.age
+
+      def poll(self, timeout=0):
+        state["polls"] += 1
+        self.age = 0
+        self.last_snapshot = {
+          "services": {
+            "deviceState": {"started": True},
+            "selfdriveState": {"enabled": False},
+            "controlsState": {"enabled": False},
+            "carState": {"gearShifter": "park", "vEgo": 0.0},
+          }
+        }
+        return self.last_snapshot
+
+    class FakeParams:
+      def get_bool(self, key):
+        return state["is_onroad"] if key == "IsOnroad" else False
+
+      def put_bool(self, key, val):
+        if key == "OnroadCycleRequested":
+          state["cycle_requested"] = bool(val)
+
+    monkeypatch.setattr(params_feature, "HAS_PARAMS", True)
+    monkeypatch.setattr(params_feature, "Params", FakeParams)
+    monkeypatch.setattr(params_feature, "get_settings_cached", lambda: ({}, {}, {LONGITUDINAL_MODE_PARAM: {"min": 0, "max": 1, "default": 0}}, []))
+    monkeypatch.setattr(params_feature, "get_param_values", lambda names, defaults: {LONGITUDINAL_MODE_PARAM: state["mode"]})
+    monkeypatch.setattr(params_feature, "set_param_value", lambda n, v, p=None: state.__setitem__("mode", int(v)))
+    monkeypatch.setattr(params_feature, "append_param_change", lambda *a, **k: None)
+
+    broker = FakeBroker()
+    app = web.Application()
+    with warnings.catch_warnings():
+      if hasattr(web, "NotAppKeyWarning"):
+        warnings.simplefilter("ignore", web.NotAppKeyWarning)
+      app["realtime_broker"] = broker
+      app["realtime_broker_poll_lock"] = asyncio.Lock()
+    app.router.add_post("/api/param_set", params_feature.api_param_set)
+
+    async with TestClient(TestServer(app)) as client:
+      # 1) Stale drive snapshot refreshes to parked snapshot -> succeeds & soft-resets
+      resp = await client.post("/api/param_set", json={"name": LONGITUDINAL_MODE_PARAM, "value": 1})
+      assert resp.status == 200
+      payload = await resp.json()
+      assert state["polls"] == 1
+      assert payload["soft_reset_triggered"] is True
+      assert state["mode"] == 1
+      assert state["cycle_requested"] is True
+
+      # 2) Empty/unpolled broker while IsOnroad=True -> treated as started=True -> 409 blocked (unknown gear)
+      broker.last_snapshot = {}
+      broker.age = 0  # skip poll so snapshot stays empty
+      state["cycle_requested"] = False
+      resp2 = await client.post("/api/param_set", json={"name": LONGITUDINAL_MODE_PARAM, "value": 0})
+      assert resp2.status == 409
+      assert state["mode"] == 1
+      assert state["cycle_requested"] is False
+
+  asyncio.run(_run())

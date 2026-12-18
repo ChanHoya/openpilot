@@ -816,15 +816,15 @@ def test_g80_late_vision_closing_standstill_launch_and_open_catchup():
   assert hr_launch >= 0.80
   assert sf_launch >= 1.20
 
-  # 3) Distant open-gap lead (90m) and mid-speed departing lead avoid sluggish ramp throttling
+  # 3) Distant open-gap lead (90m) and mid-speed departing lead keep smooth open-road ramp
   t_far, _, tau_far, hr_far, sf_far = compute_accel_ramp_targets(
     62.0 / 3.6, base_max_accel=1.35, has_lead=True, d_rel=90.0, v_rel=0.30, v_lead=63.1 / 3.6,
     a_lead_filt=0.05, t_follow=1.1, comfort_brake=2.5, stop_dist=5.0,
   )
   assert t_far >= 1.30
-  assert tau_far <= 1.05
-  assert hr_far >= 0.55
-  assert sf_far >= 1.05
+  assert 1.55 <= tau_far <= 1.95
+  assert 0.25 <= hr_far <= 0.40
+  assert sf_far <= 0.90 + 1e-6
 
   sh_far = HumanLongitudinalShaper(dt=0.05)
   _step_shaper(sh_far, a_mpc=0.0, v_ego=62.0 / 3.6, a_ego=0.0, lead_status=True, d_rel=88.0, v_rel=0.3, v_lead=63.1 / 3.6)
@@ -836,7 +836,7 @@ def test_g80_late_vision_closing_standstill_launch_and_open_catchup():
       t_follow=1.1, comfort_brake=2.5, stop_dist=5.0, should_stop=False, fcw=False,
       reset_state=False, mpc_mode="acc", lead_radar=False,
     )
-  assert r_far.a_target >= 0.70
+  assert r_far.a_target >= 0.65
 
   _, _, tau_mid, hr_mid, sf_mid = compute_accel_ramp_targets(
     67.0 / 3.6, base_max_accel=1.35, has_lead=True, d_rel=26.5, v_rel=1.0, v_lead=70.6 / 3.6,
@@ -893,5 +893,32 @@ def test_sustained_lead_deceleration_anticipation_vs_non_trigger_cases():
       d_rel=55.0, v_rel=-0.3, a_lead=-0.80, t_follow=1.0, stop_dist=4.8,
     )
   assert r_far.a_target > 0.10
+
+
+def test_open_road_and_far_lead_upward_jerk_is_gentle_while_low_speed_launch_stays_crisp():
+  # Mid/high-speed open road (60 km/h, no lead) caps upward jerk <= 0.85 m/s^3 (step <= 0.0425 per 50ms)
+  _, _, tau_nl, hr_nl, _ = compute_accel_ramp_targets(60.0 / 3.6, base_max_accel=1.0, has_lead=False)
+  assert tau_nl >= 1.80
+  assert hr_nl <= 0.30
+
+  sh_open = HumanLongitudinalShaper(dt=0.05)
+  _step_shaper(sh_open, a_mpc=0.05, v_ego=60.0 / 3.6, a_ego=0.05, lead_status=False)
+  r1 = _step_shaper(sh_open, a_mpc=0.90, v_ego=60.0 / 3.6, a_ego=0.05, lead_status=False)
+  assert (r1.a_target - 0.05) <= 0.85 * 0.05 + 1e-6
+
+  # Far open lead (d_headroom > 28m) at 60 km/h also uses smooth upward rate <= 0.85 m/s^3
+  sh_far = HumanLongitudinalShaper(dt=0.05)
+  _step_shaper(sh_far, a_mpc=0.05, v_ego=60.0 / 3.6, a_ego=0.05, lead_status=True, d_rel=80.0, v_rel=0.5, a_lead=0.5)
+  r2 = _step_shaper(sh_far, a_mpc=0.90, v_ego=60.0 / 3.6, a_ego=0.05, lead_status=True, d_rel=80.0, v_rel=0.5, a_lead=0.5)
+  assert (r2.a_target - 0.05) <= 0.85 * 0.05 + 1e-6
+
+  # Standstill launch (<25 km/h) remains fast and responsive
+  _, _, tau_low, hr_low, sf_low = compute_accel_ramp_targets(
+    5.0 / 3.6, base_max_accel=1.45, has_lead=True, d_rel=5.5, v_rel=1.0, v_lead=8.6 / 3.6,
+    a_lead_filt=0.80, t_follow=1.05, comfort_brake=2.5, stop_dist=4.5,
+  )
+  assert tau_low <= 0.60
+  assert hr_low >= 0.80
+  assert sf_low >= 1.20
 
 

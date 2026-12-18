@@ -1,6 +1,7 @@
 import math
 import numpy as np
 from openpilot.cereal import car
+from openpilot.common.constants import CV
 from openpilot.common.realtime import DT_CTRL
 from openpilot.selfdrive.controls.lib.drive_helpers import CONTROL_N
 from openpilot.common.pid import PIDController
@@ -238,6 +239,13 @@ class LongControl:
         output_accel = self.coasting.apply(output_accel, relief, DT_CTRL)
       else:
         self.coasting.reset()
+        if (not self.stock_longitudinal_mode and not self.use_accel_pid and relief == 0.0
+            and a_target_ff > 0.25 and output_accel > a_target_ff):
+          v_kph = CS.vEgo * CV.MS_TO_KPH
+          if v_kph > 35.0:
+            overshoot_w = float(np.clip(np.interp(v_kph, [35.0, 50.0], [0.0, 1.0]), 0.0, 1.0))
+            max_pid_overshoot = float(0.35 * (1.0 - overshoot_w) + 0.15 * overshoot_w)
+            output_accel = min(output_accel, a_target_ff + max_pid_overshoot)
 
     self.last_output_accel = np.clip(output_accel, accel_limits[0], accel_limits[1])
     return self.last_output_accel, a_target_ff, j_target_now

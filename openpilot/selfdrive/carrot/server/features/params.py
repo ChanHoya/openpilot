@@ -76,24 +76,54 @@ async def api_params_bulk(request: web.Request) -> web.Response:
   return web.json_response({"ok": True, "values": values})
 
 
+async def _refresh_longitudinal_broker(request: web.Request) -> None:
+  """Refresh a stale runtime broker snapshot before evaluating park-gated mode switches."""
+  broker = request.app.get("realtime_broker")
+  if broker is None or not callable(getattr(broker, "poll", None)):
+    return
+  age_fn = getattr(broker, "snapshot_age_ms", None)
+  age_ms = age_fn() if callable(age_fn) else None
+  if age_ms is not None and age_ms <= 300:
+    return
+  lock = request.app.get("realtime_broker_poll_lock")
+  try:
+    if lock is not None:
+      async with lock:
+        fresh_age = age_fn() if callable(age_fn) else None
+        if fresh_age is None or fresh_age > 300:
+          await asyncio.to_thread(broker.poll, 0)
+    else:
+      await asyncio.to_thread(broker.poll, 0)
+  except Exception:
+    pass
+
+
 def _live_longitudinal_switch_context(request: web.Request) -> tuple[bool, bool, str, float]:
   """Read (started, engaged, gearShifter, vEgo) from the live runtime broker snapshot."""
   broker = request.app.get("realtime_broker")
   snapshot = broker.last_snapshot if broker is not None and isinstance(broker.last_snapshot, dict) else {}
   services = snapshot.get("services") if isinstance(snapshot, dict) else {}
-  if not isinstance(services, dict):
-    return False, False, "unknown", 0.0
-  device = services.get("deviceState") or {}
-  started = bool(device.get("started")) if isinstance(device, dict) else False
+  started = False
   engaged = False
-  for svc_name in ("selfdriveState", "controlsState"):
-    svc = services.get(svc_name)
-    if isinstance(svc, dict) and bool(svc.get("enabled")):
-      engaged = True
-      break
-  car_state = services.get("carState") or {}
-  gear = str(car_state.get("gearShifter") or "unknown") if isinstance(car_state, dict) else "unknown"
-  v_ego = float(car_state.get("vEgo") or 0.0) if isinstance(car_state, dict) else 0.0
+  gear = "unknown"
+  v_ego = 0.0
+  if isinstance(services, dict):
+    device = services.get("deviceState") or {}
+    started = bool(device.get("started")) if isinstance(device, dict) else False
+    for svc_name in ("selfdriveState", "controlsState"):
+      svc = services.get(svc_name)
+      if isinstance(svc, dict) and bool(svc.get("enabled")):
+        engaged = True
+        break
+    car_state = services.get("carState") or {}
+    gear = str(car_state.get("gearShifter") or "unknown") if isinstance(car_state, dict) else "unknown"
+    v_ego = float(car_state.get("vEgo") or 0.0) if isinstance(car_state, dict) else 0.0
+  if not started and HAS_PARAMS:
+    try:
+      if Params().get_bool("IsOnroad"):
+        started = True
+    except Exception:
+      pass
   return started, engaged, gear, v_ego
 
 
@@ -114,6 +144,7 @@ async def api_param_set(request: web.Request) -> web.Response:
 
   started_onroad = False
   if name == LONGITUDINAL_MODE_PARAM:
+    await _refresh_longitudinal_broker(request)
     started_onroad, engaged, gear, v_ego = _live_longitudinal_switch_context(request)
     allowed, reason = can_switch_longitudinal_mode(
       started=started_onroad,

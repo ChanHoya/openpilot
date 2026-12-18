@@ -250,7 +250,9 @@ def compute_accel_ramp_targets(
   if not has_lead:
     low_speed_cap = float(np.interp(v_ego_kph, [0.0, 15.0, 35.0, 50.0], [0.80, 1.20, 1.40, base_max]))
     target_a = min(base_max, low_speed_cap)
-    return float(target_a), float(base_max), 1.60, 0.35, float(min(0.75, target_a))
+    tau_no_lead = float(np.interp(v_ego_kph, [30.0, 50.0], [1.60, 1.85]))
+    hr_no_lead = float(np.interp(v_ego_kph, [30.0, 50.0], [0.35, 0.28]))
+    return float(target_a), float(base_max), tau_no_lead, hr_no_lead, float(min(0.75, target_a))
 
   d_safe = max(0.0, float(d_rel)) if math.isfinite(d_rel) else 0.0
   v_rel_safe = float(v_rel) if math.isfinite(v_rel) else 0.0
@@ -309,8 +311,13 @@ def compute_accel_ramp_targets(
     tau, headroom = 0.55, 0.85
   elif d_headroom > 28.0:
     free_w = float(np.clip(np.interp(d_headroom, [28.0, 48.0], [0.0, 1.0]), 0.0, 1.0))
-    tau = float(1.55 * (1.0 - free_w) + 0.90 * free_w)
-    headroom = float(0.35 * (1.0 - free_w) + 0.65 * free_w)
+    mid_high_w = float(np.clip(np.interp(v_ego_kph, [30.0, 45.0], [0.0, 1.0]), 0.0, 1.0))
+    tau_low = 1.55 * (1.0 - free_w) + 1.05 * free_w
+    tau_high = 1.55 * (1.0 - free_w) + 1.80 * free_w
+    tau = float(tau_low * (1.0 - mid_high_w) + tau_high * mid_high_w)
+    hr_low = 0.35 * (1.0 - free_w) + 0.55 * free_w
+    hr_high = 0.35 * (1.0 - free_w) + 0.30 * free_w
+    headroom = float(hr_low * (1.0 - mid_high_w) + hr_high * mid_high_w)
   elif lead_departing and (v_rel_safe > 0.45 or a_lead_safe > 0.45):
     tau, headroom = 1.55, 0.58
   else:
@@ -318,8 +325,10 @@ def compute_accel_ramp_targets(
 
   if lead_departing and v_ego_kph < 30.0 and depart_gate > 0.08:
     floor_cap = 1.25
-  elif (lead_departing and (v_rel_safe > 0.45 or a_lead_safe > 0.45)) or d_headroom > 28.0:
+  elif (lead_departing and (v_rel_safe > 0.45 or a_lead_safe > 0.45)) or (d_headroom > 28.0 and v_ego_kph < 40.0):
     floor_cap = 1.15
+  elif d_headroom > 28.0:
+    floor_cap = 0.90
   else:
     floor_cap = 0.85
   start_floor = min(floor_cap, target_a)
@@ -719,9 +728,13 @@ class HumanLongitudinalShaper:
           target = new_t
           shaped = True
       elif target > prev_before:
-        free_accel = (not lead_status) or (d_headroom > 12.0) or (v_rel_safe > 0.45) or (a_lead_f > 0.45)
-        if free_accel:
-          base_up = float(np.interp(v_kph, [10.0, 28.0, 50.0], [2.10, 1.45, 1.20]))
+        open_free = (not lead_status) or (d_headroom > 18.0)
+        lead_depart_free = lead_status and (d_headroom <= 18.0) and ((v_rel_safe > 0.45) or (a_lead_f > 0.45))
+        free_accel = open_free or lead_depart_free
+        if open_free:
+          base_up = float(np.interp(v_kph, [10.0, 28.0, 40.0, 60.0], [2.00, 1.35, 0.85, 0.75]))
+        elif lead_depart_free:
+          base_up = float(np.interp(v_kph, [10.0, 28.0, 50.0], [2.10, 1.45, 1.05]))
         else:
           base_up = float(np.interp(v_kph, [10.0, 28.0, 50.0], [1.80, 0.95, 0.65]))
         if prev_before < a_coast - 0.10:

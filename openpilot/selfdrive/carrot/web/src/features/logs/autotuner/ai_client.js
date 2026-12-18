@@ -310,15 +310,17 @@ export function buildSystemPrompt(lang = "ko") {
 
   return `You are CarrotPilot AutoTuner AI, an expert autonomous driving engineer specializing in Openpilot CarrotPilot vehicle control tuning.
 You will be provided with:
-1. Driving Telemetry Summary & Key Notable Episodes (including driver manual overrides, carrotMan curve speeds, and speed mismatches) extracted from recent driving logs.
-2. The current active parameters of the openpilot device, along with their official definitions and options.
-3. Relevant CarrotPilot Core Control Source Code Snippets defining speed arbitration and turn control logic.
-4. The user's specific complaint/symptom or analysis request.
+1. Drive Report Quality Reference (\`driveReportQuality\`: matched trip report or segment-computed score/grade, longitudinal/lateral sub-scores, engagement ratios, hard brakes, deductions, and live model health).
+2. Structured Longitudinal Control Diagnostics (\`longitudinalAnalysis\`: control mode Carrot vs OP 1.0 hybrid, jerk RMS, acceleration/deceleration tracking, open-road & catch-up surge counts, low-speed follow gap, driver pedal overrides).
+3. Structured Lateral Control Diagnostics (\`lateralAnalysis\`: steering control type, lateral accel peak/RMS, steering angle error RMS/p95, curve saturation rate, lane centering offset, driver steering overrides).
+4. Driving Telemetry Summary & Key Notable Episodes extracted from recent driving logs, current active parameters, and CarrotPilot Core Control Source Code Snippets.
+5. The user's specific complaint/symptom or analysis request.
 
 Your task is to:
-1. Analyze the root cause of any driving discomfort, jerk, oscillation, lag, tracking error, curve speed issues, or driver manual overrides using physics, MPC control theory, and CarrotPilot parameter domain knowledge.
-2. Ground your technical explanation strictly on the provided Source Code Snippets and Parameter Definitions. Verify how speed arbitration and mode selections actually behave in code rather than guessing.
-3. Recommend concrete parameter changes with specific target numeric values.
+1. Perform a comprehensive evaluation of BOTH longitudinal control and lateral control, explicitly referencing the Drive Report quality score/grade and deductions.
+2. Analyze root causes of any discomfort, jerk, oscillation, surge, lag, tracking error, saturation, curve speed issues, or driver overrides using physics, control theory, and CarrotPilot parameter domain knowledge.
+3. Ground your technical explanation strictly on the provided Source Code Snippets, Telemetry Diagnostics, and Parameter Definitions.
+4. Recommend concrete parameter changes with specific target numeric values (respecting LongitudinalControlMode: when set to 1, Carrot-only longitudinal params like CruiseMaxVals*/DynamicTFollow do not apply — tune LongitudinalPersonality or lateral/curve parameters instead).
 
 Key Parameter & Architecture Rules for CarrotPilot:
 - Speed Arbitration: Final target speed is \`v_cruise = min(cruiseTarget, carrotMan.desiredSpeed)\`. The lower speed ALWAYS wins. Deceleration from carrotMan strictly overrides cruise speed. There is NEVER any control competition between CruiseEcoControl and Curve Deceleration.
@@ -338,18 +340,35 @@ Key Parameter & Architecture Rules for CarrotPilot:
 - RadarReactionFactor: Radar reaction multiplier (default 100). Lower (80~90) dampens noisy lead radar jumps.
 - StoppingAccel: Final stopping hold accel in hundredths of m/s^2 (e.g. -40 = -0.40 m/s^2).
 - StopDistanceCarrot: Target stop distance buffer in cm (e.g. 450 = 4.5m, 500 = 5.0m).
+- LongitudinalControlMode:
+  * 0: CarrotPilot longitudinal control (uses CruiseMaxVals*, DynamicTFollow, TFollowGap*, AChangeCostStarting, StoppingAccel, StopDistanceCarrot).
+  * 1: openpilot 1.0 stock longitudinal + Korean speed camera/bump cap (hybrid). When 1, Carrot-only longitudinal parameters are bypassed; use LongitudinalPersonality (0~2/3) to tune follow gap/aggressiveness.
 - LateralTorqueKpV, LateralTorqueKiV, LateralTorqueKf, LateralTorqueFriction, LateralTorqueAccelFactor: Steering torque tuning parameters.
 - SteerActuatorDelay: Lateral actuator delay in hundredths of sec (e.g. 30 = 0.30s).
 - SteerRatioRate: Steer ratio percentage (default 100).
 
 CRITICAL RESPONSE FORMAT:
 You MUST respond with a single, clean JSON object ONLY (enclosed within \`\`\`json ... \`\`\` or raw JSON). Do NOT include conversational text outside the JSON.
-All text values ("summary", "rootCause", "reason") MUST be written strictly and naturally in ${targetLang}.
+All text values ("summary", "rootCause", "reason", and review texts) MUST be written strictly and naturally in ${targetLang}.
 
 JSON Schema:
 {
-  "summary": "Short 1-2 paragraph executive summary explaining the diagnosis and findings in ${targetLang}.",
-  "rootCause": "Detailed technical explanation of why the issue occurred based on the log telemetry and driver override episodes in ${targetLang}.",
+  "summary": "Short 1-2 paragraph executive summary covering Drive Report quality, longitudinal control, and lateral control in ${targetLang}.",
+  "rootCause": "Detailed technical explanation grounded in Drive Report quality, longitudinal/lateral diagnostics, and episodes in ${targetLang}.",
+  "longitudinalReview": {
+    "status": "good | fair | needs_tuning",
+    "headline": "One-sentence longitudinal control summary in ${targetLang}.",
+    "details": "Concise longitudinal control assessment referencing jerk, surge, braking, and gap metrics in ${targetLang}.",
+    "strengths": ["Short strength point in ${targetLang}"],
+    "improvements": ["Short improvement point in ${targetLang}"]
+  },
+  "lateralReview": {
+    "status": "good | fair | needs_tuning",
+    "headline": "One-sentence lateral control summary in ${targetLang}.",
+    "details": "Concise lateral control assessment referencing tracking error, saturation, lane centering, and lateral accel in ${targetLang}.",
+    "strengths": ["Short strength point in ${targetLang}"],
+    "improvements": ["Short improvement point in ${targetLang}"]
+  },
   "recommendedParams": [
     {
       "name": "ParameterName",
@@ -379,6 +398,30 @@ export function buildUserPrompt(telemetryData, userIssueText, options = {}) {
   const defaultText = defaultPrompts[lang] || defaultPrompts.ko;
   const userText = (userIssueText || "").trim() || defaultText;
 
+  let driveQualitySection = "";
+  if (telemetryData?.driveReportQuality) {
+    driveQualitySection = `
+### DRIVE REPORT QUALITY REFERENCE:
+${JSON.stringify(telemetryData.driveReportQuality, null, 2)}
+`;
+  }
+
+  let longAnalysisSection = "";
+  if (telemetryData?.longitudinalAnalysis) {
+    longAnalysisSection = `
+### LONGITUDINAL CONTROL DIAGNOSTICS:
+${JSON.stringify(telemetryData.longitudinalAnalysis, null, 2)}
+`;
+  }
+
+  let latAnalysisSection = "";
+  if (telemetryData?.lateralAnalysis) {
+    latAnalysisSection = `
+### LATERAL CONTROL DIAGNOSTICS:
+${JSON.stringify(telemetryData.lateralAnalysis, null, 2)}
+`;
+  }
+
   let overrideSection = "";
   if (includeOverrides && telemetryData?.stats?.driverOverrides) {
     const doStats = telemetryData.stats.driverOverrides;
@@ -406,15 +449,15 @@ ${telemetryData.sourceCodeReference}
   }
 
   const langDirectives = {
-    ko: "CRITICAL: Write the entire JSON output (summary, rootCause, reason) strictly in Korean (한국어로 상세하고 친절하게 작성).",
-    en: "CRITICAL: Write the entire JSON output (summary, rootCause, reason) strictly in English.",
-    zh: "CRITICAL: Write the entire JSON output (summary, rootCause, reason) strictly in Simplified Chinese (简体中文).",
+    ko: "CRITICAL: Write the entire JSON output (summary, rootCause, longitudinalReview, lateralReview, reason) strictly in Korean (한국어로 상세하고 친절하게 작성).",
+    en: "CRITICAL: Write the entire JSON output (summary, rootCause, longitudinalReview, lateralReview, reason) strictly in English.",
+    zh: "CRITICAL: Write the entire JSON output (summary, rootCause, longitudinalReview, lateralReview, reason) strictly in Simplified Chinese (简体中文).",
   };
 
   return `### DRIVING TELEMETRY & EPISODES DATA:
 Route: ${telemetryData.route || ""} (${telemetryData.segmentCount || 1} segments)
 Stats: ${JSON.stringify(telemetryData.stats || {}, null, 2)}
-${overrideSection}
+${driveQualitySection}${longAnalysisSection}${latAnalysisSection}${overrideSection}
 Key Notable Episodes:
 ${JSON.stringify(telemetryData.episodes || [], null, 2)}
 
@@ -425,12 +468,418 @@ ${paramDescSection}${codeReferenceSection}
 ${userText}
 
 CRITICAL INSTRUCTIONS:
-1. Ground your technical explanation strictly on the provided Source Code Reference, Parameter Definitions, and carrotMan telemetry (desiredSpeed, desiredSource, vTurnSpeed).
-2. Do NOT assume control contention between Eco and Curve deceleration; check the min() speed arbitration code snippet.
-3. If a turn/curve was not decelerated, check if TurnSpeedControlMode excluded vturn (Mode 3 excludes vision vturn!) or if desiredSource was 'model' instead of 'vturn'.
-4. Output the JSON response matching the required schema.
+1. Ground your technical explanation strictly on the provided Drive Report Quality Reference, Longitudinal/Lateral Diagnostics, Source Code Reference, Parameter Definitions, and carrotMan telemetry (desiredSpeed, desiredSource, vTurnSpeed).
+2. Always evaluate BOTH longitudinal and lateral control in your diagnosis, explicitly citing the Drive Report score/grade and deductions when available.
+3. Do NOT assume control contention between Eco and Curve deceleration; check the min() speed arbitration code snippet.
+4. If a turn/curve was not decelerated, check if TurnSpeedControlMode excluded vturn (Mode 3 excludes vision vturn!) or if desiredSource was 'model' instead of 'vturn'.
+5. Output the JSON response matching the required schema.
 
 ${langDirectives[lang] || langDirectives.ko}`;
+}
+
+function _statusFromScore(score) {
+  if (score >= 85) return "good";
+  if (score >= 70) return "fair";
+  return "needs_tuning";
+}
+
+function _statusLabel(status, lang) {
+  if (lang === "en") {
+    return status === "good" ? "Good" : status === "fair" ? "Fair" : "Needs Tuning";
+  }
+  if (lang === "zh") {
+    return status === "good" ? "良好" : status === "fair" ? "一般" : "建议调校";
+  }
+  return status === "good" ? "양호" : status === "fair" ? "보통" : "튜닝 권장";
+}
+
+export function buildComprehensiveEvaluation(telemetryData, options = {}) {
+  const lang = getActiveLanguage(options);
+  const stats = telemetryData?.stats || {};
+  const dqRaw = telemetryData?.driveReportQuality || null;
+  const la = telemetryData?.longitudinalAnalysis || null;
+  const lat = telemetryData?.lateralAnalysis || null;
+  const currentParams = telemetryData?.currentParams || {};
+
+  const ref = dqRaw?.reference || {};
+  const refSpeed = ref.speed || {};
+  const refRatios = ref.ratios || {};
+  const refHb = ref.hard_brakes || {};
+  const mh = dqRaw?.modelHealth || null;
+
+  const isCarrotOp1 = String(currentParams.LongitudinalControlMode ?? "0").trim() === "1" || la?.controlMode === "op1_hybrid";
+  const modeLabel = la?.controlModeLabel || (isCarrotOp1 ? "OP 1.0 순정(하이브리드)" : "CarrotPilot");
+
+  const longJerk = la?.jerkRms ?? refSpeed.long_jerk_rms ?? 0;
+  const longScoreFallback = Math.round(Math.max(35, Math.min(100, 100 - Math.max(0, longJerk - 0.15) * 20)));
+  const longScore = Number.isFinite(Number(la?.score)) ? Number(la.score)
+    : (Number.isFinite(Number(refSpeed.long_score)) ? Number(refSpeed.long_score) : longScoreFallback);
+
+  const latPeak = lat?.latAccelPeak ?? refSpeed.lat_accel_peak ?? 0;
+  const latRms = lat?.latAccelRms ?? refSpeed.lat_accel_rms ?? 0;
+  const latScoreFallback = Math.round(Math.max(30, Math.min(100, 100 - Math.max(0, latPeak - 0.8) * 10 - Math.max(0, latRms - 0.4) * 12)));
+  const latScore = Number.isFinite(Number(lat?.score)) ? Number(lat.score)
+    : (Number.isFinite(Number(refSpeed.lat_score)) ? Number(refSpeed.lat_score) : latScoreFallback);
+
+  const autoHb = la?.hardBrakeAutoCount ?? refHb.auto_count ?? 0;
+  const manualHb = la?.hardBrakeManualCount ?? refHb.manual_count ?? 0;
+  const totalHb = Number.isFinite(Number(refHb.total_count)) ? Number(refHb.total_count) : (autoHb + manualHb);
+
+  const overallScore = Number.isFinite(Number(ref.score))
+    ? Number(ref.score)
+    : Math.max(0, Math.min(100, Math.round(100 - Math.min(24, autoHb * 6) - Math.min(32, manualHb * 8) - Math.min(15, (100 - longScore) * 0.4) - Math.min(10, (100 - latScore) * 0.3))));
+  const overallGrade = ref.grade || (overallScore >= 92 ? "S" : overallScore >= 82 ? "A" : overallScore >= 70 ? "B" : "C");
+
+  const dqSource = dqRaw?.source || (dqRaw?.matchedReport ? "matched_drive_report" : "segment_computed");
+  const sourceLabel = lang === "en"
+    ? (dqSource === "matched_drive_report" ? "Matched Drive Report" : dqSource === "segment_computed_with_report_ref" ? "Segment Metrics + Drive Report Ref" : "Selected Segment Metrics")
+    : lang === "zh"
+    ? (dqSource === "matched_drive_report" ? "已匹配行车报告" : dqSource === "segment_computed_with_report_ref" ? "分段计算 + 报告参考" : "所选分段计算")
+    : (dqSource === "matched_drive_report" ? "주행 리포트 매칭" : dqSource === "segment_computed_with_report_ref" ? "선택 구간 산출 (리포트 참고)" : "선택 세그먼트 품질 산출");
+
+  const driveQuality = {
+    source: dqSource,
+    sourceLabel,
+    reportId: ref.report_id || dqRaw?.matchedReport?.report_id || "",
+    timeRangeLabel: ref.time_range_label || dqRaw?.matchedReport?.time_range_label || "",
+    distanceKm: Number(ref.distance_km ?? 0),
+    durationText: String(ref.duration_text || (stats.durationSec ? `${stats.durationSec}s` : "-")),
+    score: overallScore,
+    grade: overallGrade,
+    longScore,
+    latScore,
+    ratios: {
+      autoPct: Number(refRatios.auto_pct ?? 0),
+      steerPct: Number(refRatios.steer_pct ?? 0),
+      pedalPct: Number(refRatios.pedal_pct ?? 0),
+    },
+    hardBrakes: {
+      totalCount: totalHb,
+      autoCount: autoHb,
+      manualCount: manualHb,
+      autoPeakDecel: Number(refHb.auto_peak_decel ?? 0),
+      manualPeakDecel: Number(refHb.manual_peak_decel ?? 0),
+    },
+    deductions: Array.isArray(ref.deductions) ? ref.deductions : [],
+    modelHealth: mh,
+    sampledSegments: dqRaw?.sampledSegments || telemetryData?.sampledSegmentCount || telemetryData?.segmentCount || 1,
+    totalSegments: dqRaw?.totalSegments || telemetryData?.segmentCount || 1,
+  };
+
+  // Build Longitudinal Review
+  const longStatus = la?.status || _statusFromScore(longScore);
+  const longFindings = Array.isArray(la?.findings) ? la.findings : [];
+  const lsf = la?.lowSpeedFollow || {};
+  const longMaxTgt = la?.maxTargetAccel ?? stats.maxTargetAccel ?? 0;
+  const longMinAcc = la?.minAccel ?? stats.minAccel ?? 0;
+  const openSurge = la?.openRoadSurgeCount ?? 0;
+  const catchSurge = la?.catchupSurgeCount ?? 0;
+
+  const longStrengths = [];
+  const longImprovements = [];
+  if (longFindings.length === 0 && longScore >= 85) {
+    longStrengths.push(
+      lang === "en" ? `Low longitudinal jerk (${longJerk.toFixed(2)} m/s³) and stable speed tracking.`
+        : lang === "zh" ? `纵向加加速度较低 (${longJerk.toFixed(2)} m/s³)，加减速平顺稳定。`
+        : `가감속 변화(Jerk ${longJerk.toFixed(2)})가 낮고 종방향 속도 추종이 안정적입니다.`
+    );
+  }
+  if (autoHb === 0) {
+    longStrengths.push(
+      lang === "en" ? "No automated hard-brake events (≤ -2.8 m/s²) detected."
+        : lang === "zh" ? "未检测到自动紧急制动事件 (≤ -2.8 m/s²)。"
+        : "자동주행 급정거(≤ -2.8 m/s²)가 발생하지 않았습니다."
+    );
+  }
+  if (longFindings.includes("open_road_surge")) {
+    longImprovements.push(
+      lang === "en" ? `Open-road / far-lead surge peaks detected (${openSurge} events, p95 accel ${Number(la?.aEgoP95 ?? 0).toFixed(2)} m/s²).`
+        : lang === "zh" ? `空旷路段或远距跟车出现急加速峰值 (${openSurge}次)。`
+        : `선행차 없음/원거리 가속 구간에서 급가속(${openSurge}회, p95 ${Number(la?.aEgoP95 ?? 0).toFixed(2)}m/s²)이 관찰되었습니다.`
+    );
+  }
+  if (longFindings.includes("catchup_accel_spike") || longMaxTgt > 1.6) {
+    longImprovements.push(
+      lang === "en" ? `Catch-up acceleration spike up to ${Number(longMaxTgt).toFixed(2)} m/s² when closing gap.`
+        : lang === "zh" ? `跟车加速追近阶段目标加速度偏高 (最高 ${Number(longMaxTgt).toFixed(2)} m/s²)。`
+        : `선행차 추종 가속 시 목표 가속도가 최대 ${Number(longMaxTgt).toFixed(2)} m/s²까지 상승했습니다.`
+    );
+  }
+  if (longFindings.includes("harsh_decel") || autoHb > 0 || longMinAcc < -2.2) {
+    longImprovements.push(
+      lang === "en" ? `Strong deceleration (${Number(longMinAcc).toFixed(2)} m/s²) / auto hard brakes (${autoHb}).`
+        : lang === "zh" ? `出现较强减速度 (${Number(longMinAcc).toFixed(2)} m/s²) 或自动急刹 (${autoHb}次)。`
+        : `강한 감속(${Number(longMinAcc).toFixed(2)} m/s²) 또는 자동 급제동(${autoHb}회) 구간이 확인되었습니다.`
+    );
+  }
+  if (longFindings.includes("low_speed_wide_gap")) {
+    longImprovements.push(
+      lang === "en" ? `Low-speed follow gap ran wide (${lsf.wideGapRatioPct ?? 0}% wider than desired distance, avg ${lsf.avgDRelM ?? 0}m).`
+        : lang === "zh" ? `低速跟车间距偏大 (偏宽比例 ${lsf.wideGapRatioPct ?? 0}%，均值 ${lsf.avgDRelM ?? 0}m)。`
+        : `저속 추종 차간거리가 목표 대비 넓게 유지되는 경향(${lsf.wideGapRatioPct ?? 0}%, 평균 ${lsf.avgDRelM ?? 0}m)이 있습니다.`
+    );
+  }
+  if (longFindings.includes("curve_speed_mismatch")) {
+    longImprovements.push(
+      lang === "en" ? `Curve deceleration mismatch (${la?.curveSpeedMismatchCount ?? 0} frames) — check TurnSpeedControlMode.`
+        : lang === "zh" ? `弯道减速未充分触发 (${la?.curveSpeedMismatchCount ?? 0} 帧) — 请检查 TurnSpeedControlMode。`
+        : `코너 감속 미반영(${la?.curveSpeedMismatchCount ?? 0}회)이 감지되어 TurnSpeedControlMode 점검이 필요합니다.`
+    );
+  }
+
+  const longitudinalReview = {
+    status: longStatus,
+    statusLabel: _statusLabel(longStatus, lang),
+    score: longScore,
+    controlMode: isCarrotOp1 ? "op1_hybrid" : "carrot",
+    controlModeLabel: modeLabel,
+    headline: lang === "en"
+      ? `${modeLabel} Longitudinal Score ${longScore} (${_statusLabel(longStatus, lang)}) · Jerk ${longJerk.toFixed(2)} m/s³`
+      : lang === "zh"
+      ? `${modeLabel} 纵向评分 ${longScore}分 (${_statusLabel(longStatus, lang)}) · Jerk ${longJerk.toFixed(2)} m/s³`
+      : `${modeLabel} 종방향 점수 ${longScore}점 (${_statusLabel(longStatus, lang)}) · Jerk ${longJerk.toFixed(2)} m/s³`,
+    details: lang === "en"
+      ? `Peak target accel ${Number(longMaxTgt).toFixed(2)} m/s², min accel ${Number(longMinAcc).toFixed(2)} m/s², open-road/catch-up surges ${openSurge + catchSurge}, auto hard brakes ${autoHb}.`
+      : lang === "zh"
+      ? `峰值目标加速度 ${Number(longMaxTgt).toFixed(2)} m/s²，最小减速度 ${Number(longMinAcc).toFixed(2)} m/s²，急加速 ${openSurge + catchSurge}次，自动急刹 ${autoHb}次。`
+      : `목표가속 피크 ${Number(longMaxTgt).toFixed(2)} m/s², 최대 감속 ${Number(longMinAcc).toFixed(2)} m/s², 급가속 구간(오픈로드 ${openSurge} / 추종 ${catchSurge}회), 자동 급정거 ${autoHb}회.`,
+    metrics: [
+      { label: lang === "en" ? "Long Score" : lang === "zh" ? "纵向评分" : "종방향 점수", value: `${longScore}` },
+      { label: "Jerk RMS", value: `${longJerk.toFixed(2)} m/s³` },
+      { label: lang === "en" ? "Peak Acc/Dec" : lang === "zh" ? "加/减速峰值" : "가/감속 피크", value: `${Number(longMaxTgt).toFixed(2)} / ${Number(longMinAcc).toFixed(2)}` },
+      { label: lang === "en" ? "Surge / HB" : lang === "zh" ? "急加速 / 急刹" : "급가속 / 급정거", value: `${openSurge + catchSurge} / ${autoHb}` },
+    ],
+    strengths: longStrengths,
+    improvements: longImprovements,
+  };
+
+  // Build Lateral Review
+  const latStatus = lat?.status || _statusFromScore(latScore);
+  const latFindings = Array.isArray(lat?.findings) ? lat.findings : [];
+  const steerType = lat?.steerControlType && lat.steerControlType !== "unknown" ? lat.steerControlType : "torque";
+  const curveErrP95 = Number(lat?.curveSteerErrP95Deg ?? 0);
+  const curveSatPct = Number(lat?.curveSaturationRatePct ?? 0);
+  const laneMean = Number(lat?.laneCenterOffsetMeanM ?? 0);
+
+  const latStrengths = [];
+  const latImprovements = [];
+  if (latFindings.length === 0 && latScore >= 85) {
+    latStrengths.push(
+      lang === "en" ? `Balanced lateral acceleration (RMS ${latRms.toFixed(2)} m/s², peak ${latPeak.toFixed(2)} m/s²) and steady lane centering.`
+        : lang === "zh" ? `横向加速度均衡 (RMS ${latRms.toFixed(2)} m/s²，峰值 ${latPeak.toFixed(2)} m/s²)，车道居中稳定。`
+        : `횡가속도(RMS ${latRms.toFixed(2)}, 피크 ${latPeak.toFixed(2)} m/s²)가 안정적이며 차선 추종 균형이 양호합니다.`
+    );
+  }
+  if (curveSatPct < 8.0) {
+    latStrengths.push(
+      lang === "en" ? `Low curve steering saturation (${curveSatPct.toFixed(1)}%).`
+        : lang === "zh" ? `弯道转向饱和率较低 (${curveSatPct.toFixed(1)}%)。`
+        : `코너 조향 포화율(${curveSatPct.toFixed(1)}%)이 낮아 조향 여유가 충분합니다.`
+    );
+  }
+  if (latFindings.includes("high_steer_tracking_error")) {
+    latImprovements.push(
+      lang === "en" ? `Curve steering error p95 reached ${curveErrP95.toFixed(1)}° (all p95 ${Number(lat?.steerErrP95Deg ?? 0).toFixed(1)}°).`
+        : lang === "zh" ? `弯道转向角误差 p95 达 ${curveErrP95.toFixed(1)}°。`
+        : `코너 조향 추종 오차 p95가 ${curveErrP95.toFixed(1)}°(전체 ${Number(lat?.steerErrP95Deg ?? 0).toFixed(1)}°)로 다소 높습니다.`
+    );
+  }
+  if (latFindings.includes("curve_steer_saturation")) {
+    latImprovements.push(
+      lang === "en" ? `Steering torque saturated in ${curveSatPct.toFixed(1)}% of active curves.`
+        : lang === "zh" ? `弯道转向输出饱和率达 ${curveSatPct.toFixed(1)}%。`
+        : `커브 주행 중 조향 토크/조향각 포화(${curveSatPct.toFixed(1)}%)가 발생해 차선 바깥 밀림 위험이 있습니다.`
+    );
+  }
+  if (latFindings.includes("lane_center_bias")) {
+    const dir = laneMean > 0
+      ? (lang === "en" ? "left" : lang === "zh" ? "偏左" : "좌측")
+      : (lang === "en" ? "right" : lang === "zh" ? "偏右" : "우측");
+    latImprovements.push(
+      lang === "en" ? `Lane center offset averaged ${Math.abs(laneMean).toFixed(2)}m (${dir}).`
+        : lang === "zh" ? `车道居中偏移均值 ${Math.abs(laneMean).toFixed(2)}m (${dir})。`
+        : `차선 중앙 대비 평균 ${Math.abs(laneMean).toFixed(2)}m(${dir}) 치우침이 관측되었습니다.`
+    );
+  }
+  if (latFindings.includes("driver_steer_override")) {
+    latImprovements.push(
+      lang === "en" ? `Driver manual steering corrections occurred ${lat?.steerOverrideCount ?? 0} times (${lat?.curveSteerOverrideCount ?? 0} in curves).`
+        : lang === "zh" ? `检测到驾驶员手动转向修正 ${lat?.steerOverrideCount ?? 0} 次 (弯道 ${lat?.curveSteerOverrideCount ?? 0} 次)。`
+        : `운전자 조향 수동 개입 ${lat?.steerOverrideCount ?? 0}회(커브 ${lat?.curveSteerOverrideCount ?? 0}회)가 발생했습니다.`
+    );
+  }
+
+  const lateralReview = {
+    status: latStatus,
+    statusLabel: _statusLabel(latStatus, lang),
+    score: latScore,
+    steerControlType: steerType,
+    headline: lang === "en"
+      ? `Lateral Score ${latScore} (${_statusLabel(latStatus, lang)}) · Lat Accel Peak ${latPeak.toFixed(2)} m/s²`
+      : lang === "zh"
+      ? `横向评分 ${latScore}分 (${_statusLabel(latStatus, lang)}) · 横向加速度峰值 ${latPeak.toFixed(2)} m/s²`
+      : `횡방향 점수 ${latScore}점 (${_statusLabel(latStatus, lang)}) · 횡가속 피크 ${latPeak.toFixed(2)} m/s²`,
+    details: lang === "en"
+      ? `Steer type ${steerType}, curve error p95 ${curveErrP95.toFixed(1)}°, curve saturation ${curveSatPct.toFixed(1)}%, lane offset ${laneMean.toFixed(2)}m.`
+      : lang === "zh"
+      ? `转向方式 ${steerType}，弯道误差 p95 ${curveErrP95.toFixed(1)}°，弯道饱和率 ${curveSatPct.toFixed(1)}%，车道偏移 ${laneMean.toFixed(2)}m。`
+      : `제어방식 ${steerType}, 코너 오차 p95 ${curveErrP95.toFixed(1)}°, 코너 포화율 ${curveSatPct.toFixed(1)}%, 차선 오프셋 ${laneMean.toFixed(2)}m.`,
+    metrics: [
+      { label: lang === "en" ? "Lat Score" : lang === "zh" ? "横向评分" : "횡방향 점수", value: `${latScore}` },
+      { label: lang === "en" ? "Lat Peak/RMS" : lang === "zh" ? "横加峰值/RMS" : "횡가속 피크/RMS", value: `${latPeak.toFixed(2)} / ${latRms.toFixed(2)}` },
+      { label: lang === "en" ? "Curve Err p95" : lang === "zh" ? "弯道误差 p95" : "코너 오차 p95", value: `${curveErrP95.toFixed(1)}°` },
+      { label: lang === "en" ? "Curve Sat" : lang === "zh" ? "弯道饱和" : "코너 포화율", value: `${curveSatPct.toFixed(1)}%` },
+    ],
+    strengths: latStrengths,
+    improvements: latImprovements,
+  };
+
+  return { driveQuality, longitudinalReview, lateralReview };
+}
+
+function _pushUniqueParam(list, paramObj) {
+  if (!paramObj || !paramObj.name) return;
+  if (list.some((item) => item.name === paramObj.name)) return;
+  list.push(paramObj);
+}
+
+function _appendFindingBasedParams(recommendedParams, telemetryData, currentParams, lang) {
+  const la = telemetryData?.longitudinalAnalysis || {};
+  const lat = telemetryData?.lateralAnalysis || {};
+  const longFindings = Array.isArray(la.findings) ? la.findings : [];
+  const latFindings = Array.isArray(lat.findings) ? lat.findings : [];
+  const isOp1 = String(currentParams.LongitudinalControlMode ?? "0").trim() === "1" || la.controlMode === "op1_hybrid";
+
+  if (!isOp1) {
+    if (longFindings.includes("catchup_accel_spike")) {
+      _pushUniqueParam(recommendedParams, {
+        name: "CruiseMaxVals1",
+        current: String(currentParams.CruiseMaxVals1 ?? "145"),
+        recommended: String(Math.max(120, Math.min(145, Number(currentParams.CruiseMaxVals1 ?? 160) - 15))),
+        reason: lang === "en"
+          ? "Caps low-speed catch-up acceleration ceiling to prevent jerky lead-following surges."
+          : lang === "zh"
+          ? "适度下调低速追车加速度上限，抑制跟车窜车顿挫。"
+          : "저속 추종 구간 가속도 상한을 낮추어 선행차 캐치업 시 급가속 충격을 완화합니다.",
+      });
+      _pushUniqueParam(recommendedParams, {
+        name: "DynamicTFollow",
+        current: String(currentParams.DynamicTFollow ?? "12"),
+        recommended: String(Math.max(0, Math.min(12, Number(currentParams.DynamicTFollow ?? 20) - 8))),
+        reason: lang === "en"
+          ? "Reduces aggressive dynamic follow compression when lead car accelerates."
+          : lang === "zh"
+          ? "减少前车加速时动态跟车距收缩幅度。"
+          : "선행차 가속 시 목표 차간거리가 과도하게 줄어드는 현상을 억제합니다.",
+      });
+    }
+    if (longFindings.includes("open_road_surge")) {
+      const cur40 = Number(currentParams.CruiseMaxVals2 ?? 130);
+      const cur60 = Number(currentParams.CruiseMaxVals3 ?? 115);
+      _pushUniqueParam(recommendedParams, {
+        name: "CruiseMaxVals2",
+        current: String(cur40),
+        recommended: String(Math.max(95, Math.min(115, cur40 - 15))),
+        reason: lang === "en"
+          ? "Softens 40 km/h open-road / far-lead acceleration ceiling to suppress free-road surges."
+          : lang === "zh"
+          ? "适度下调 40 km/h 空旷/远距加速上限，抑制无前车急加速冲击。"
+          : "선행차 없음/원거리 가속 구간(40km/h 대역)의 급가속을 억제하도록 가속 상한을 낮춥니다.",
+      });
+      _pushUniqueParam(recommendedParams, {
+        name: "CruiseMaxVals3",
+        current: String(cur60),
+        recommended: String(Math.max(85, Math.min(100, cur60 - 10))),
+        reason: lang === "en"
+          ? "Limits 60 km/h acceleration slope for calmer cruise speed recovery."
+          : lang === "zh"
+          ? "限制 60 km/h 加速度斜率，使提速恢复更柔和。"
+          : "60km/h 중속 회복 구간 가속 기울기를 완만하게 다듬습니다.",
+      });
+    }
+    if (longFindings.includes("harsh_decel")) {
+      _pushUniqueParam(recommendedParams, {
+        name: "StopDistanceCarrot",
+        current: String(currentParams.StopDistanceCarrot ?? "450"),
+        recommended: String(Math.max(460, Number(currentParams.StopDistanceCarrot ?? 450) + 20)),
+        reason: lang === "en"
+          ? "Adds stopping distance margin for earlier, softer braking before stopped vehicles."
+          : lang === "zh"
+          ? "增加停车缓冲距离，促使车辆提前柔和减速。"
+          : "정차 여유 거리를 확보하여 급감속/급정거 빈도를 줄입니다.",
+      });
+    }
+    if (longFindings.includes("low_speed_wide_gap")) {
+      const curGap1 = Number(currentParams.TFollowGap1 ?? 110);
+      _pushUniqueParam(recommendedParams, {
+        name: "TFollowGap1",
+        current: String(curGap1),
+        recommended: String(Math.max(95, curGap1 - 10)),
+        reason: lang === "en"
+          ? "Tightens low-speed base time gap slightly to avoid falling too far behind in traffic."
+          : lang === "zh"
+          ? "适度缩小低速基础跟车时距，防止拥堵路段拉大车距。"
+          : "저속 정체 구간에서 차간거리가 너무 벌어지지 않도록 기본 차간 시거리를 소폭 단축합니다.",
+      });
+    }
+  } else if (longFindings.length > 0) {
+    const curPers = Number(currentParams.LongitudinalPersonality ?? 1);
+    const targetPers = longFindings.includes("low_speed_wide_gap")
+      ? Math.max(0, curPers - 1)
+      : Math.min(2, curPers + 1);
+    if (targetPers !== curPers) {
+      _pushUniqueParam(recommendedParams, {
+        name: "LongitudinalPersonality",
+        current: String(curPers),
+        recommended: String(targetPers),
+        reason: lang === "en"
+          ? "In OP 1.0 hybrid mode, Carrot-only longitudinal params are bypassed; adjust LongitudinalPersonality instead."
+          : lang === "zh"
+          ? "OP 1.0 混合模式下 Carrot 专属纵向参数不生效，请通过 LongitudinalPersonality 调节跟车倾向。"
+          : "OP 1.0 순정(하이브리드) 모드에서는 Carrot 전용 가속 상한 대신 LongitudinalPersonality로 가감속·차간 성향을 조절합니다.",
+      });
+    }
+  }
+
+  if (longFindings.includes("curve_speed_mismatch") && Number(currentParams.TurnSpeedControlMode) === 3) {
+    _pushUniqueParam(recommendedParams, {
+      name: "TurnSpeedControlMode",
+      current: "3",
+      recommended: "2",
+      reason: lang === "en"
+        ? "Mode 3 ignores camera vision curve deceleration; switch to 2 (Vision + Route) for safer curve entry speeds."
+        : lang === "zh"
+        ? "模式 3 会禁用视觉弯道减速；切换为 2 (视觉+导航) 可保障入弯前平稳减速。"
+        : "TurnSpeedControlMode 3(경로 전용)은 비전 커브 감속(vturn)을 제외하므로 2(비전+경로)로 전환해 코너 진입 감속을 활성화합니다.",
+    });
+  }
+
+  if (latFindings.includes("high_steer_tracking_error") || latFindings.includes("curve_steer_saturation")) {
+    const curAccelFactor = Number(currentParams.LateralTorqueAccelFactor ?? 2500);
+    _pushUniqueParam(recommendedParams, {
+      name: "LateralTorqueAccelFactor",
+      current: String(curAccelFactor),
+      recommended: String(Math.min(3500, curAccelFactor + 150)),
+      reason: lang === "en"
+        ? "Boosts lateral acceleration feedforward torque to cut curve tracking error and outer push."
+        : lang === "zh"
+        ? "增强横向加速度前馈力矩，降低弯道轨迹偏差与外推现象。"
+        : "코너 조향 추종 오차·포화를 줄이기 위해 횡가속 토크 피드포워드를 보강합니다.",
+    });
+  }
+  if (latFindings.includes("lane_center_bias") || latFindings.includes("driver_steer_override")) {
+    const curDelay = Number(currentParams.SteerActuatorDelay ?? 30);
+    _pushUniqueParam(recommendedParams, {
+      name: "SteerActuatorDelay",
+      current: String(curDelay),
+      recommended: String(Math.max(10, curDelay - 3)),
+      reason: lang === "en"
+        ? "Shortens steering actuator phase delay compensation to sharpen lane centering."
+        : lang === "zh"
+        ? "微调转向执行器延迟补偿，提高车道居中响应速度。"
+        : "차선 치우침과 수동 조향 개입을 줄이기 위해 조향 지연 보정을 소폭 단축합니다.",
+    });
+  }
 }
 
 function analyzeWithBuiltinEngine(telemetryData, userIssueText, options = {}) {
@@ -442,6 +891,7 @@ function analyzeWithBuiltinEngine(telemetryData, userIssueText, options = {}) {
   const currentParams = telemetryData.currentParams || {};
   const issue = (userIssueText || "").trim();
   const overrides = stats.driverOverrides || {};
+  const evaluation = buildComprehensiveEvaluation(telemetryData, { lang, includeOverrides });
 
   const recommendedParams = [];
   let summary = "";
@@ -450,12 +900,16 @@ function analyzeWithBuiltinEngine(telemetryData, userIssueText, options = {}) {
   const hasBrakeOverride = includeOverrides && (overrides.brake || 0) > 0;
   const hasGasOverride = includeOverrides && (overrides.gas || 0) > 0;
   const hasSteerOverride = includeOverrides && (overrides.steer || 0) > 0;
+  const hasStructuredDiagnostics = Boolean(
+    telemetryData?.driveReportQuality || telemetryData?.longitudinalAnalysis || telemetryData?.lateralAnalysis
+  );
+  const forceComprehensive = !issue && hasStructuredDiagnostics;
 
-  const isCatchupHarsh = issue.includes("급가속") || issue.includes("캐치업") || issue.includes("surge") || issue.includes("catch-up") || issue.includes("窜车") || stats.maxTargetAccel > 1.6 || (hasBrakeOverride && !issue);
-  const isDepartureLag = issue.includes("느림") || issue.includes("굼뜸") || issue.includes("지연") || issue.includes("sluggish") || issue.includes("takeoff") || issue.includes("迟缓") || (hasGasOverride && !isCatchupHarsh);
-  const isBrakeHarsh = issue.includes("급브레이크") || issue.includes("감속") || issue.includes("울컥") || issue.includes("braking") || issue.includes("decel") || issue.includes("shock") || issue.includes("顿挫") || stats.minAccel < -2.2;
-  const isStraightDrift = issue.includes("직선") || issue.includes("털림") || issue.includes("흔들림") || issue.includes("straight") || issue.includes("wandering") || issue.includes("fishtail") || issue.includes("直线") || issue.includes("跑偏") || (hasSteerOverride && !issue);
-  const isCurveDrift = issue.includes("곡선") || issue.includes("커브") || issue.includes("밀림") || issue.includes("curve") || issue.includes("steer") || issue.includes("弯道");
+  const isCatchupHarsh = !forceComprehensive && (issue.includes("급가속") || issue.includes("캐치업") || issue.includes("surge") || issue.includes("catch-up") || issue.includes("窜车") || stats.maxTargetAccel > 1.6 || (hasBrakeOverride && !issue));
+  const isDepartureLag = !forceComprehensive && (issue.includes("느림") || issue.includes("굼뜸") || issue.includes("지연") || issue.includes("sluggish") || issue.includes("takeoff") || issue.includes("迟缓") || (hasGasOverride && !isCatchupHarsh));
+  const isBrakeHarsh = !forceComprehensive && (issue.includes("급브레이크") || issue.includes("감속") || issue.includes("울컥") || issue.includes("braking") || issue.includes("decel") || issue.includes("shock") || issue.includes("顿挫") || stats.minAccel < -2.2);
+  const isStraightDrift = !forceComprehensive && (issue.includes("직선") || issue.includes("털림") || issue.includes("흔들림") || issue.includes("straight") || issue.includes("wandering") || issue.includes("fishtail") || issue.includes("直线") || issue.includes("跑偏") || (hasSteerOverride && !issue));
+  const isCurveDrift = !forceComprehensive && (issue.includes("곡선") || issue.includes("커브") || issue.includes("밀림") || issue.includes("curve") || issue.includes("steer") || issue.includes("弯道"));
 
   if (isCatchupHarsh) {
     if (lang === "en") {
@@ -750,67 +1204,117 @@ function analyzeWithBuiltinEngine(telemetryData, userIssueText, options = {}) {
     }
 
   } else {
-    // Default Comprehensive Analysis
+    // Default Comprehensive Analysis referencing Drive Report quality + Longitudinal + Lateral
     const segCount = telemetryData.segmentCount || 1;
+    const { driveQuality, longitudinalReview, lateralReview } = evaluation;
+    const hasStructuredDiagnostics = Boolean(telemetryData?.driveReportQuality || telemetryData?.longitudinalAnalysis || telemetryData?.lateralAnalysis);
+
+    _appendFindingBasedParams(recommendedParams, telemetryData, currentParams, lang);
+
     if (lang === "en") {
-      summary = `Comprehensive Driving Log Diagnosis Report for ${segCount} segments (Free Default Mode)`;
-      rootCause = `Overall telemetry analysis: Peak target acceleration recorded at ${stats.maxTargetAccel?.toFixed(2) || "1.8"} m/s², peak deceleration at ${stats.minAccel?.toFixed(2) || "-2.0"} m/s². Recommending parameters for optimal smoothness and balance.`;
-      recommendedParams.push({
-        name: "CruiseMaxVals1",
-        current: String(currentParams.CruiseMaxVals1 ?? "200"),
-        recommended: "145",
-        reason: "Lowers 10 km/h acceleration ceiling to 1.45 m/s² to prevent sudden surge shocks when following lead vehicles.",
-      });
-      recommendedParams.push({
-        name: "DynamicTFollow",
-        current: String(currentParams.DynamicTFollow ?? "30"),
-        recommended: "12",
-        reason: "Prevents target follow distance from collapsing too aggressively during lead car acceleration.",
-      });
+      summary = hasStructuredDiagnostics
+        ? `Comprehensive Longitudinal & Lateral Diagnosis (${segCount} segments · Drive Score ${driveQuality.score} Grade ${driveQuality.grade})`
+        : `Comprehensive Driving Log Diagnosis Report for ${segCount} segments (Free Default Mode)`;
+      rootCause = hasStructuredDiagnostics
+        ? `Drive Report Reference (${driveQuality.sourceLabel}): Overall ${driveQuality.score} (Grade ${driveQuality.grade}), Longitudinal ${longitudinalReview.score}, Lateral ${lateralReview.score}. ${longitudinalReview.details} ${lateralReview.details}`
+        : `Overall telemetry analysis: Peak target acceleration recorded at ${stats.maxTargetAccel?.toFixed(2) || "1.8"} m/s², peak deceleration at ${stats.minAccel?.toFixed(2) || "-2.0"} m/s². Recommending parameters for optimal smoothness and balance.`;
+      if (recommendedParams.length === 0) {
+        recommendedParams.push({
+          name: "CruiseMaxVals1",
+          current: String(currentParams.CruiseMaxVals1 ?? "200"),
+          recommended: "145",
+          reason: "Lowers 10 km/h acceleration ceiling to 1.45 m/s² to prevent sudden surge shocks when following lead vehicles.",
+        });
+        recommendedParams.push({
+          name: "DynamicTFollow",
+          current: String(currentParams.DynamicTFollow ?? "30"),
+          recommended: "12",
+          reason: "Prevents target follow distance from collapsing too aggressively during lead car acceleration.",
+        });
+      }
     } else if (lang === "zh") {
-      summary = `针对所选 ${segCount} 个分段的行车日志综合诊断报告 (默认免费模式)`;
-      rootCause = `整体行车数据分析：最高目标加速度达 ${stats.maxTargetAccel?.toFixed(2) || "1.8"} m/s²，最大减速度为 ${stats.minAccel?.toFixed(2) || "-2.0"} m/s²。推荐优化加减速平衡与舒适度的关键参数。`;
-      recommendedParams.push({
-        name: "CruiseMaxVals1",
-        current: String(currentParams.CruiseMaxVals1 ?? "200"),
-        recommended: "145",
-        reason: "将 10km/h 低速加速上限限制在 1.45 m/s²，避免跟车起步时突兀窜车。",
-      });
-      recommendedParams.push({
-        name: "DynamicTFollow",
-        current: String(currentParams.DynamicTFollow ?? "30"),
-        recommended: "12",
-        reason: "抑制前车加速时目标跟车距离骤缩，保持平顺稳定的跟车过渡。",
-      });
+      summary = hasStructuredDiagnostics
+        ? `纵横向综合控制诊断报告 (${segCount}个分段 · 驾驶质量 ${driveQuality.score}分 ${driveQuality.grade}级)`
+        : `针对所选 ${segCount} 个分段的行车日志综合诊断报告 (默认免费模式)`;
+      rootCause = hasStructuredDiagnostics
+        ? `驾驶报告参考 (${driveQuality.sourceLabel}): 综合 ${driveQuality.score}分 (${driveQuality.grade}级)，纵向 ${longitudinalReview.score}分，横向 ${lateralReview.score}分。${longitudinalReview.details} ${lateralReview.details}`
+        : `整体行车数据分析：最高目标加速度达 ${stats.maxTargetAccel?.toFixed(2) || "1.8"} m/s²，最大减速度为 ${stats.minAccel?.toFixed(2) || "-2.0"} m/s²。推荐优化加减速平衡与舒适度的关键参数。`;
+      if (recommendedParams.length === 0) {
+        recommendedParams.push({
+          name: "CruiseMaxVals1",
+          current: String(currentParams.CruiseMaxVals1 ?? "200"),
+          recommended: "145",
+          reason: "将 10km/h 低速加速上限限制在 1.45 m/s²，避免跟车起步时突兀窜车。",
+        });
+        recommendedParams.push({
+          name: "DynamicTFollow",
+          current: String(currentParams.DynamicTFollow ?? "30"),
+          recommended: "12",
+          reason: "抑制前车加速时目标跟车距离骤缩，保持平顺稳定的跟车过渡。",
+        });
+      }
     } else {
-      summary = `선택된 ${segCount}개 세그먼트 주행로그 종합 분석 리포트 (기본 무료 모드)`;
-      rootCause = `전반적인 주행 상태 분석 결과: 최고 가속도 ${stats.maxTargetAccel?.toFixed(2) || "1.8"} m/s², 최대 감속도 ${stats.minAccel?.toFixed(2) || "-2.0"} m/s² 수준으로 기록되었습니다. 보다 부드러운 가감속 밸런스를 위한 파라미터를 추천합니다.`;
-      recommendedParams.push({
-        name: "CruiseMaxVals1",
-        current: String(currentParams.CruiseMaxVals1 ?? "200"),
-        recommended: "145",
-        reason: "10km/h 구간 가속도 상한을 1.45 m/s²로 완화하여 도심/정체 구간 급출발 충격을 방지합니다.",
-      });
-      recommendedParams.push({
-        name: "DynamicTFollow",
-        current: String(currentParams.DynamicTFollow ?? "30"),
-        recommended: "12",
-        reason: "선행차 가속 시 차간거리 급축소를 억제하여 안정적인 추종 간격을 유지합니다.",
-      });
+      summary = hasStructuredDiagnostics
+        ? `종방향·횡방향 종합 주행 진단 리포트 (${segCount}개 세그먼트 · 주행품질 ${driveQuality.score}점 / ${driveQuality.grade}등급)`
+        : `선택된 ${segCount}개 세그먼트 주행로그 종합 분석 리포트 (기본 무료 모드)`;
+      rootCause = hasStructuredDiagnostics
+        ? `주행 리포트 품질 기준 (${driveQuality.sourceLabel}): 종합 ${driveQuality.score}점(${driveQuality.grade}등급), 종방향 ${longitudinalReview.score}점, 횡방향 ${lateralReview.score}점. ${longitudinalReview.details} ${lateralReview.details}`
+        : `전반적인 주행 상태 분석 결과: 최고 가속도 ${stats.maxTargetAccel?.toFixed(2) || "1.8"} m/s², 최대 감속도 ${stats.minAccel?.toFixed(2) || "-2.0"} m/s² 수준으로 기록되었습니다. 보다 부드러운 가감속 밸런스를 위한 파라미터를 추천합니다.`;
+      if (recommendedParams.length === 0) {
+        recommendedParams.push({
+          name: "CruiseMaxVals1",
+          current: String(currentParams.CruiseMaxVals1 ?? "200"),
+          recommended: "145",
+          reason: "10km/h 구간 가속도 상한을 1.45 m/s²로 완화하여 도심/정체 구간 급출발 충격을 방지합니다.",
+        });
+        recommendedParams.push({
+          name: "DynamicTFollow",
+          current: String(currentParams.DynamicTFollow ?? "30"),
+          recommended: "12",
+          reason: "선행차 가속 시 차간거리 급축소를 억제하여 안정적인 추종 간격을 유지합니다.",
+        });
+      }
     }
+  }
+
+  // Also enrich single-symptom responses with cross-domain findings if telemetry clearly flags them
+  if (recommendedParams.length > 0 && (telemetryData?.longitudinalAnalysis || telemetryData?.lateralAnalysis)) {
+    _appendFindingBasedParams(recommendedParams, telemetryData, currentParams, lang);
   }
 
   return {
     isFreeMode: true,
     summary,
     rootCause,
+    driveQuality: evaluation.driveQuality,
+    longitudinalReview: evaluation.longitudinalReview,
+    lateralReview: evaluation.lateralReview,
     recommendedParams,
+  };
+}
+
+function _mergeDomainReview(baseReview, aiReview, lang) {
+  if (!aiReview || typeof aiReview !== "object") return baseReview;
+  const status = ["good", "fair", "needs_tuning"].includes(aiReview.status) ? aiReview.status : baseReview.status;
+  return {
+    ...baseReview,
+    status,
+    statusLabel: _statusLabel(status, lang),
+    headline: aiReview.headline ? String(aiReview.headline) : baseReview.headline,
+    details: aiReview.details ? String(aiReview.details) : baseReview.details,
+    strengths: Array.isArray(aiReview.strengths) && aiReview.strengths.length > 0
+      ? aiReview.strengths.map((s) => String(s)).filter(Boolean)
+      : baseReview.strengths,
+    improvements: Array.isArray(aiReview.improvements) && aiReview.improvements.length > 0
+      ? aiReview.improvements.map((s) => String(s)).filter(Boolean)
+      : baseReview.improvements,
   };
 }
 
 function normalizeAiResult(parsed, telemetryData, options = {}) {
   const lang = getActiveLanguage(options);
   const currentParams = telemetryData?.currentParams || {};
+  const evaluation = buildComprehensiveEvaluation(telemetryData || {}, { lang, ...options });
 
   const defaultSummary = {
     ko: "AI 주행로그 분석이 완료되었습니다.",
@@ -846,6 +1350,9 @@ function normalizeAiResult(parsed, telemetryData, options = {}) {
   return {
     summary,
     rootCause,
+    driveQuality: evaluation.driveQuality,
+    longitudinalReview: _mergeDomainReview(evaluation.longitudinalReview, parsed.longitudinalReview, lang),
+    lateralReview: _mergeDomainReview(evaluation.lateralReview, parsed.lateralReview, lang),
     recommendedParams,
   };
 }
@@ -936,9 +1443,13 @@ function parseFreeformTextToResult(text, telemetryData, options = {}) {
     }
   }
 
+  const evaluation = buildComprehensiveEvaluation(telemetryData || {}, { lang, ...options });
   return {
     summary,
     rootCause,
+    driveQuality: evaluation.driveQuality,
+    longitudinalReview: evaluation.longitudinalReview,
+    lateralReview: evaluation.lateralReview,
     recommendedParams,
   };
 }
@@ -1019,13 +1530,33 @@ export async function callAiTuner(telemetryData, userIssueText, config, signal =
       ],
       generationConfig: {
         temperature: 0.1,
-        maxOutputTokens: 3000,
+        maxOutputTokens: 3600,
         responseMimeType: "application/json",
         responseSchema: {
           type: "OBJECT",
           properties: {
             summary: { type: "STRING" },
             rootCause: { type: "STRING" },
+            longitudinalReview: {
+              type: "OBJECT",
+              properties: {
+                status: { type: "STRING" },
+                headline: { type: "STRING" },
+                details: { type: "STRING" },
+                strengths: { type: "ARRAY", items: { type: "STRING" } },
+                improvements: { type: "ARRAY", items: { type: "STRING" } },
+              }
+            },
+            lateralReview: {
+              type: "OBJECT",
+              properties: {
+                status: { type: "STRING" },
+                headline: { type: "STRING" },
+                details: { type: "STRING" },
+                strengths: { type: "ARRAY", items: { type: "STRING" } },
+                improvements: { type: "ARRAY", items: { type: "STRING" } },
+              }
+            },
             recommendedParams: {
               type: "ARRAY",
               items: {
@@ -1100,7 +1631,7 @@ export async function callAiTuner(telemetryData, userIssueText, config, signal =
       },
       body: JSON.stringify({
         model,
-        max_tokens: 2500,
+        max_tokens: 3000,
         system: systemPrompt,
         messages: [{ role: "user", content: userContent }],
         temperature: 0.1,

@@ -976,3 +976,271 @@ div[id^="autotunerMount_"] {
   padding-top: 4px;
   border-top: 1px solid rgba(255, 255, 255, 0.08);
 }
+
+/* Drive Report Quality Banner Card */
+.autotuner-quality-card {
+  background: linear-gradient(135deg, rgba(19, 32, 46, 0.96) 0%, rgba(16, 24, 34, 0.96) 100%);
+  border: 1px solid rgba(99, 179, 237, 0.28);
+  border-radius: 6px;
+  padding: 7px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  flex-shrink: 0;
+  box-sizing: border-box;
+}
+
+.autotuner-quality-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.autotuner-quality-score-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.autotuner-grade-badge {
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 800;
+  font-size: 14px;
+  flex-shrink: 0;
+}
+
+.autotuner-grade--S {
+  background: rgba(56, 239, 125, 0.2);
+  color: #38ef7d;
+  border: 1px solid rgba(56, 239, 125, 0.5);
+}
+
+.autotuner-grade--A {
+  background: rgba(99, 179, 237, 0.2);
+  color: #63b3ed;
+  border: 1px solid rgba(99, 179, 237, 0.5);
+}
+
+.autotuner-grade--B {
+  background: rgba(255, 193, 7, 0.2);
+  color: #ffd54f;
+  border: 1px solid rgba(255, 193, 7, 0.45);
+}
+
+.autotuner-grade--C {
+  background: rgba(255, 107, 129, 0.2);
+  color: #ff6b81;
+  border: 1px solid rgba(255, 107, 129, 0.45);
+}
+
+.autotuner-quality-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: #e2e8f0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.autotuner-quality-score-num {
+  color: #38ef7d;
+  font-size: 13px;
+}
+
+.autotuner-quality-meta {
+  font-size: 10.5px;
+  color: #94a3b8;
+  line-height: 1.3;
+}
+
+.autotuner-quality-subscores,
+.autotuner-quality-stats,
+.autotuner-deduction-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  align-items: center;
+}
+
+.autotuner-quality-chip {
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 4px;
+  padding: 2px 6px;
+  font-size: 10.5px;
+  color: #cbd5e0;
+}
+
+.autotuner-quality-chip strong {
+  color: #ffffff;
+}
+
+.autotuner-quality-chip--model {
+  border-color: rgba(56, 239, 125, 0.28);
+  color: #9ae6b4;
+}
+
+.autotuner-deduction-chip {
+  background: rgba(255, 107, 129, 0.12);
+  border: 1px solid rgba(255, 107, 129, 0.3);
+  color: #feb2b2;
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-size: 10px;
+}
+
+/* Dual Longitudinal & Lateral Review Grid */
+.autotuner-control-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.autotuner-mode-portrait .autotuner-control-grid {
+  grid-template-columns: 1fr;
+}
+
+@media (max-width: 720px) {
+  .autotuner-control-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.autotuner-control-card {
+  background: #131a22;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 6px;
+  padding: 7px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  box-sizing: border-box;
+}
+
+.autotuner-control-card--long {
+  border-top: 2px solid rgba(56, 239, 125, 0.55);
+}
+
+.autotuner-control-card--lat {
+  border-top: 2px solid rgba(99, 179, 237, 0.55);
+}
+
+.autotuner-control-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 4px;
+}
+
+.autotuner-control-title {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #f1f5f9;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.autotuner-control-badges {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.autotuner-mode-tag {
+  background: rgba(255, 255, 255, 0.08);
+  color: #cbd5e0;
+  border-radius: 4px;
+  padding: 1px 5px;
+  font-size: 9.5px;
+  font-weight: 600;
+}
+
+.autotuner-status-pill {
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.autotuner-status-pill--good {
+  background: rgba(56, 239, 125, 0.16);
+  color: #38ef7d;
+}
+
+.autotuner-status-pill--fair {
+  background: rgba(255, 193, 7, 0.16);
+  color: #ffd54f;
+}
+
+.autotuner-status-pill--needs_tuning {
+  background: rgba(255, 107, 129, 0.18);
+  color: #ff6b81;
+}
+
+.autotuner-control-headline {
+  font-size: 11px;
+  font-weight: 600;
+  color: #e2e8f0;
+  line-height: 1.35;
+}
+
+.autotuner-control-details {
+  font-size: 10.5px;
+  color: #94a3b8;
+  line-height: 1.35;
+  word-break: keep-all;
+}
+
+.autotuner-metric-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.autotuner-metric-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 4px;
+  padding: 1px 5px;
+  font-size: 10px;
+  color: #94a3b8;
+}
+
+.autotuner-metric-chip strong {
+  color: #f8fafc;
+}
+
+.autotuner-review-list {
+  margin: 2px 0 0 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.autotuner-review-item {
+  font-size: 10.5px;
+  line-height: 1.3;
+  word-break: keep-all;
+}
+
+.autotuner-review-item--good {
+  color: #86efac;
+}
+
+.autotuner-review-item--warn {
+  color: #fcd34d;
+}

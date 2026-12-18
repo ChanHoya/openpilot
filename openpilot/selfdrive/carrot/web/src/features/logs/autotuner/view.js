@@ -249,7 +249,7 @@ export function renderPlaceholderHtml() {
     <div class="autotuner-placeholder-icon">🤖</div>
     <div class="autotuner-placeholder-title">${escapeHtml(t("ai_tuning_placeholder_title", "AI 주행 데이터 진단 대기 중"))}</div>
     <div class="autotuner-placeholder-desc">
-      ${t("ai_tuning_placeholder_desc", `좌측에서 자주 발생하는 증상을 선택하거나 체감 의견을 입력한 후 <strong>[주행로그 AI 분석 시작]</strong>을 누르세요.<br /><br />AI가 주행 로그의 조향(Steer), 가속(Accel), 저크(Jerk), 선행차 추종(Lead Track) 패턴을 정밀 진단하여 최적의 파라미터를 추천합니다.`)}
+      ${t("ai_tuning_placeholder_desc", `좌측에서 자주 발생하는 증상을 선택하거나 체감 의견을 입력한 후 <strong>[주행로그 AI 분석 시작]</strong>을 누르세요.<br /><br />주행 리포트 품질(점수·등급·급정거·비율)을 참고하여 종방향(가감속/차간)과 횡방향(조향/차선유지) 제어를 종합 진단하고 최적 파라미터를 추천합니다.`)}
     </div>
   </div>`;
 }
@@ -266,8 +266,101 @@ export function renderLoadingHtml(statusText = "") {
   </div>`;
 }
 
+function renderQualityCardHtml(driveQuality) {
+  if (!driveQuality) return "";
+  const grade = String(driveQuality.grade || "B").toUpperCase();
+  const safeGrade = ["S", "A", "B", "C"].includes(grade) ? grade : "B";
+  const ratios = driveQuality.ratios || {};
+  const hb = driveQuality.hardBrakes || {};
+  const deductions = Array.isArray(driveQuality.deductions) ? driveQuality.deductions : [];
+  const mh = driveQuality.modelHealth;
+
+  const metaParts = [];
+  if (driveQuality.sourceLabel) metaParts.push(escapeHtml(driveQuality.sourceLabel));
+  if (driveQuality.timeRangeLabel) metaParts.push(escapeHtml(driveQuality.timeRangeLabel));
+  if (Number(driveQuality.distanceKm) > 0) metaParts.push(`${Number(driveQuality.distanceKm).toFixed(1)}km`);
+  if (driveQuality.durationText && driveQuality.durationText !== "-") metaParts.push(escapeHtml(driveQuality.durationText));
+
+  const deductionChips = deductions.map((d) => {
+    const pts = Number(d?.points ?? 0);
+    return `<span class="autotuner-deduction-chip">${escapeHtml(d?.reason || "")} (${pts >= 0 ? `+${pts}` : pts})</span>`;
+  }).join("");
+
+  const modelChip = mh && mh.model_label
+    ? `<span class="autotuner-quality-chip autotuner-quality-chip--model">${escapeHtml(mh.model_label)} · ${escapeHtml(mh.status || "OK")} (${Number(mh.inference_avg_ms || 0).toFixed(1)}ms)</span>`
+    : "";
+
+  return `
+  <div class="autotuner-quality-card">
+    <div class="autotuner-quality-head">
+      <div class="autotuner-quality-score-wrap">
+        <span class="autotuner-grade-badge autotuner-grade--${safeGrade}">${safeGrade}</span>
+        <div>
+          <div class="autotuner-quality-title">
+            📈 ${escapeHtml(t("ai_tuning_drive_quality_title", "주행 리포트 품질 요약"))}
+            <strong class="autotuner-quality-score-num">${Number(driveQuality.score ?? 0)}${escapeHtml(t("ai_tuning_score_unit", "점"))}</strong>
+          </div>
+          <div class="autotuner-quality-meta">${metaParts.join(" · ") || escapeHtml(t("ai_tuning_selected_segments", `${driveQuality.sampledSegments || 1}개 세그먼트`, { count: driveQuality.sampledSegments || 1 }))}</div>
+        </div>
+      </div>
+      <div class="autotuner-quality-subscores">
+        <span class="autotuner-quality-chip">${escapeHtml(t("ai_tuning_long_score_label", "종방향"))} <strong>${Number(driveQuality.longScore ?? 0)}</strong></span>
+        <span class="autotuner-quality-chip">${escapeHtml(t("ai_tuning_lat_score_label", "횡방향"))} <strong>${Number(driveQuality.latScore ?? 0)}</strong></span>
+      </div>
+    </div>
+    <div class="autotuner-quality-stats">
+      <span class="autotuner-quality-chip">${escapeHtml(t("ai_tuning_auto_ratio_label", "자동주행"))} <strong>${Number(ratios.autoPct ?? 0)}%</strong> (${escapeHtml(t("ai_tuning_manual_steer_short", "조향"))} ${Number(ratios.steerPct ?? 0)}% · ${escapeHtml(t("ai_tuning_manual_pedal_short", "페달"))} ${Number(ratios.pedalPct ?? 0)}%)</span>
+      <span class="autotuner-quality-chip">${escapeHtml(t("ai_tuning_hard_brake_label", "급정거"))} <strong>${Number(hb.totalCount ?? 0)}</strong> (${escapeHtml(t("ai_tuning_auto_short", "자동"))} ${Number(hb.autoCount ?? 0)} / ${escapeHtml(t("ai_tuning_manual_short", "수동"))} ${Number(hb.manualCount ?? 0)})</span>
+      ${modelChip}
+    </div>
+    ${deductionChips ? `<div class="autotuner-deduction-list">${deductionChips}</div>` : ""}
+  </div>`;
+}
+
+function renderControlReviewCardHtml(kind, review) {
+  if (!review) return "";
+  const isLong = kind === "long";
+  const safeStatus = ["good", "fair", "needs_tuning"].includes(review.status) ? review.status : "fair";
+  const titleText = isLong
+    ? t("ai_tuning_longitudinal_title", "종방향 제어 분석")
+    : t("ai_tuning_lateral_title", "횡방향 제어 분석");
+  const icon = isLong ? "🚗" : "🛞";
+  const modeTag = isLong ? (review.controlModeLabel || "") : (review.steerControlType || "");
+
+  const metricsHtml = (Array.isArray(review.metrics) ? review.metrics : [])
+    .map((m) => `<span class="autotuner-metric-chip"><span>${escapeHtml(m.label)}</span><strong>${escapeHtml(m.value)}</strong></span>`)
+    .join("");
+
+  const strengthsHtml = (Array.isArray(review.strengths) ? review.strengths : [])
+    .map((s) => `<li class="autotuner-review-item autotuner-review-item--good">✓ ${escapeHtml(s)}</li>`)
+    .join("");
+  const improvementsHtml = (Array.isArray(review.improvements) ? review.improvements : [])
+    .map((s) => `<li class="autotuner-review-item autotuner-review-item--warn">! ${escapeHtml(s)}</li>`)
+    .join("");
+
+  return `
+  <div class="autotuner-control-card autotuner-control-card--${isLong ? "long" : "lat"}">
+    <div class="autotuner-control-head">
+      <div class="autotuner-control-title">${icon} <span>${escapeHtml(titleText)}</span></div>
+      <div class="autotuner-control-badges">
+        ${modeTag ? `<span class="autotuner-mode-tag">${escapeHtml(modeTag)}</span>` : ""}
+        <span class="autotuner-status-pill autotuner-status-pill--${safeStatus}">${escapeHtml(review.statusLabel || safeStatus)}</span>
+      </div>
+    </div>
+    ${review.headline ? `<div class="autotuner-control-headline">${escapeHtml(review.headline)}</div>` : ""}
+    ${review.details ? `<div class="autotuner-control-details">${escapeHtml(review.details)}</div>` : ""}
+    ${metricsHtml ? `<div class="autotuner-metric-chips">${metricsHtml}</div>` : ""}
+    ${(strengthsHtml || improvementsHtml) ? `<ul class="autotuner-review-list">${strengthsHtml}${improvementsHtml}</ul>` : ""}
+  </div>`;
+}
+
 export function renderResultsHtml(result, hasRollback = false) {
-  const { summary, rootCause, recommendedParams, isFreeMode } = result;
+  const { summary, rootCause, recommendedParams, isFreeMode, driveQuality, longitudinalReview, lateralReview } = result;
+
+  const qualityCardHtml = renderQualityCardHtml(driveQuality);
+  const controlGridHtml = (longitudinalReview || lateralReview)
+    ? `<div class="autotuner-control-grid">${renderControlReviewCardHtml("long", longitudinalReview)}${renderControlReviewCardHtml("lat", lateralReview)}</div>`
+    : "";
 
   const rows = (recommendedParams || []).map((p) => {
     return `
@@ -289,6 +382,8 @@ export function renderResultsHtml(result, hasRollback = false) {
 
   return `
   <div class="autotuner-results-view">
+    ${qualityCardHtml}
+    ${controlGridHtml}
     <!-- Diagnosis Card (Compact, no excessive whitespace) -->
     <div class="autotuner-summary-card">
       <div class="autotuner-summary-title">

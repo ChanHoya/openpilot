@@ -367,4 +367,111 @@ test("buildUserPrompt injects sourceCodeReference and paramDescriptions, and Fre
   assert.match(tscmParam.reason, /비전 카메라 기반 커브 감속/);
 });
 
+test("Comprehensive longitudinal + lateral + Drive Report quality integration in Free mode, prompts, and view", async () => {
+  const richTelemetry = {
+    route: "0000018e--87990d1619",
+    segmentCount: 12,
+    sampledSegmentCount: 8,
+    stats: { maxTargetAccel: 1.5, minAccel: -2.5 },
+    episodes: [],
+    currentParams: {
+      LongitudinalControlMode: "0",
+      CruiseMaxVals2: "115",
+      CruiseMaxVals3: "100",
+      TFollowGap1: "105",
+      StopDistanceCarrot: "450",
+      TurnSpeedControlMode: "3",
+      LateralTorqueAccelFactor: "2500",
+      SteerActuatorDelay: "30",
+    },
+    driveReportQuality: {
+      source: "matched_drive_report",
+      sampledSegments: 8,
+      totalSegments: 12,
+      reference: {
+        report_id: "20261218_150241",
+        time_range_label: "2026-12-18 14:40 ~ 15:02",
+        distance_km: 14.2,
+        duration_text: "22분 41초",
+        score: 79,
+        grade: "B",
+        ratios: { auto_pct: 86, steer_pct: 5, pedal_pct: 9 },
+        speed: { long_score: 78, lat_score: 88, long_jerk_rms: 1.05, lat_accel_peak: 1.75, lat_accel_rms: 0.42 },
+        hard_brakes: { total_count: 1, auto_count: 1, manual_count: 0 },
+        deductions: [{ reason: "자동주행 급정거 1회", points: -6 }],
+      },
+      modelHealth: { model_label: "Scarab", status: "PASS", inference_avg_ms: 33.9 },
+    },
+    longitudinalAnalysis: {
+      controlMode: "carrot",
+      controlModeLabel: "CarrotPilot",
+      score: 78,
+      status: "fair",
+      jerkRms: 1.05,
+      aEgoP95: 1.42,
+      maxTargetAccel: 1.5,
+      minAccel: -2.5,
+      openRoadSurgeCount: 4,
+      catchupSurgeCount: 0,
+      hardBrakeAutoCount: 1,
+      lowSpeedFollow: { sampleCount: 20, avgDRelM: 18.0, avgDesiredDistM: 11.0, avgTGapSec: 1.5, wideGapRatioPct: 42.0 },
+      curveSpeedMismatchCount: 3,
+      findings: ["open_road_surge", "harsh_decel", "low_speed_wide_gap", "curve_speed_mismatch"],
+    },
+    lateralAnalysis: {
+      steerControlType: "torque",
+      score: 88,
+      status: "good",
+      latAccelRms: 0.42,
+      latAccelPeak: 1.75,
+      steerErrP95Deg: 3.1,
+      curveSteerErrP95Deg: 3.4,
+      curveSaturationRatePct: 16.0,
+      laneCenterOffsetMeanM: 0.21,
+      steerOverrideCount: 2,
+      curveSteerOverrideCount: 1,
+      findings: ["high_steer_tracking_error", "curve_steer_saturation", "lane_center_bias"],
+    },
+  };
+
+  const userPrompt = buildUserPrompt(richTelemetry, "", { lang: "ko" });
+  assert.match(userPrompt, /DRIVE REPORT QUALITY REFERENCE/);
+  assert.match(userPrompt, /LONGITUDINAL CONTROL DIAGNOSTICS/);
+  assert.match(userPrompt, /LATERAL CONTROL DIAGNOSTICS/);
+
+  const res = await callAiTuner(richTelemetry, "", { provider: "free" }, null, { lang: "ko" });
+  assert.equal(res.driveQuality.score, 79);
+  assert.equal(res.driveQuality.grade, "B");
+  assert.equal(res.longitudinalReview.score, 78);
+  assert.equal(res.lateralReview.score, 88);
+  assert.match(res.summary, /79점/);
+  assert.ok(res.recommendedParams.some(p => p.name === "CruiseMaxVals2"));
+  assert.ok(res.recommendedParams.some(p => p.name === "LateralTorqueAccelFactor"));
+  assert.ok(res.recommendedParams.some(p => p.name === "TurnSpeedControlMode"));
+
+  const html = renderResultsHtml(res, true);
+  assert.match(html, /주행 리포트 품질 요약/);
+  assert.match(html, /종방향 제어 분석/);
+  assert.match(html, /횡방향 제어 분석/);
+  assert.match(html, /Scarab/);
+  assert.match(html, /자동주행 급정거 1회/);
+
+  // Verify OP 1.0 hybrid mode avoids recommending Carrot-only CruiseMaxVals* and picks LongitudinalPersonality instead
+  const op1Telemetry = {
+    ...richTelemetry,
+    currentParams: { LongitudinalControlMode: "1", LongitudinalPersonality: "1" },
+    longitudinalAnalysis: {
+      ...richTelemetry.longitudinalAnalysis,
+      controlMode: "op1_hybrid",
+      controlModeLabel: "OP 1.0 순정(하이브리드)",
+      findings: ["open_road_surge"],
+    },
+    lateralAnalysis: { ...richTelemetry.lateralAnalysis, findings: [] },
+  };
+  const op1Res = await callAiTuner(op1Telemetry, "", { provider: "free" }, null, { lang: "ko" });
+  assert.ok(!op1Res.recommendedParams.some(p => p.name.startsWith("CruiseMaxVals")));
+  assert.ok(op1Res.recommendedParams.some(p => p.name === "LongitudinalPersonality"));
+});
+
+
 

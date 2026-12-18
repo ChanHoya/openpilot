@@ -183,4 +183,137 @@ async def test_extract_telemetry_structure_with_code_reference():
     assert "min(v_cruise_kph, carrot_man.desiredSpeed)" in payload["sourceCodeReference"]
     assert "paramDescriptions" in payload
     assert "TurnSpeedControlMode" in payload["paramDescriptions"]
+    assert "driveReportQuality" in payload
+    assert "longitudinalAnalysis" in payload
+    assert "lateralAnalysis" in payload
+    assert payload["sampledSegmentCount"] == 1
+
+
+def test_find_matched_drive_report_and_comprehensive_analysis(tmp_path):
+  from openpilot.selfdrive.carrot.drive_report import DriveReportStore
+
+  store = DriveReportStore(base_dir=tmp_path)
+  saved = store.save_report({
+    "report_id": "20261218_150241",
+    "time_range_label": "2026-12-18 14:40 ~ 15:02",
+    "vehicle_name": "GENESIS_G80_2ND_GEN_FL",
+    "started_at": 1797601200.0,
+    "ended_at": 1797602561.0,
+    "distance_km": 12.4,
+    "duration_s": 1361.0,
+    "duration_text": "22분 41초",
+    "score": 84,
+    "grade": "A",
+    "ratios": {"auto_pct": 88, "steer_pct": 4, "pedal_pct": 8},
+    "speed": {"avg_kph": 34.2, "max_kph": 82.0, "long_jerk_rms": 0.65, "long_score": 90, "lat_accel_peak": 1.6, "lat_accel_rms": 0.45, "lat_score": 91},
+    "hard_brakes": {"threshold": -2.8, "total_count": 1, "auto_count": 1, "manual_count": 0, "auto_peak_decel": -3.0, "manual_peak_decel": 0.0},
+    "deductions": [{"reason": "자동주행 급정거 1회", "points": -6}],
+  })
+
+  with patch.object(autotune, "route_time_bounds", return_value=(1797601210, 1797602550)):
+    matched = autotune._find_matched_drive_report(["0000018e--87990d1619--0"], store=store)
+    assert matched is not None
+    assert matched["report_id"] == saved["report_id"]
+    assert matched["score"] == 84
+
+  with patch.object(autotune, "route_time_bounds", return_value=(0, 0)):
+    assert autotune._find_matched_drive_report(["synthetic--0"], store=store) is None
+
+  # Synthetic multi-segment frames covering open-road surge, low-speed wide gap, curve tracking error & saturation, lane bias
+  frames = []
+  t = 0.0
+  # Segment A: open-road surge + curve tracking error + saturation + left bias
+  for i in range(15):
+    frames.append({
+      "t": round(t, 2),
+      "vEgo": 50.0,
+      "aEgo": 1.45 if i < 6 else 0.1,
+      "aTarget": 1.50 if i < 6 else 0.1,
+      "aCmd": 1.40,
+      "gas": False,
+      "brake": False,
+      "steer": False,
+      "standstill": False,
+      "enabled": True,
+      "latActive": True,
+      "longActive": True,
+      "hasLead": False,
+      "dRel": 0.0,
+      "vLead": 0.0,
+      "steerAngle": 20.0,
+      "desiredSteerAngle": 24.5,
+      "steerTorque": 0.9,
+      "curvature": 0.006,
+      "desiredCurvature": 0.0065,
+      "latType": "torque",
+      "latSaturated": i < 5,
+      "desiredDistance": 0.0,
+      "laneOffset": 0.25,
+      "vTurnSpeed": 38,
+      "desiredSpeed": 60.0,
+      "desiredSource": "model",
+    })
+    t += 0.2
+
+  # Discontinuous jump to Segment B: low-speed follow with wide gap
+  t = 120.0
+  for i in range(10):
+    frames.append({
+      "t": round(t, 2),
+      "vEgo": 18.0,
+      "aEgo": 0.1,
+      "aTarget": 0.2,
+      "aCmd": 0.2,
+      "gas": False,
+      "brake": False,
+      "steer": False,
+      "standstill": False,
+      "enabled": True,
+      "latActive": True,
+      "longActive": True,
+      "hasLead": True,
+      "dRel": 20.0,
+      "vLead": 18.0,
+      "steerAngle": 1.0,
+      "desiredSteerAngle": 1.2,
+      "steerTorque": 0.1,
+      "curvature": 0.0005,
+      "desiredCurvature": 0.0005,
+      "latType": "torque",
+      "latSaturated": False,
+      "desiredDistance": 10.0,
+      "laneOffset": 0.22,
+      "vTurnSpeed": 0,
+      "desiredSpeed": 60.0,
+      "desiredSource": "cruise",
+    })
+    t += 0.2
+
+  dq, la, lat = autotune._compute_comprehensive_analysis(
+    frames,
+    matched,
+    {"LongitudinalControlMode": "0", "TurnSpeedControlMode": "3"},
+    {"status": "PASS", "model_label": "Scarab", "inference_avg_ms": 33.9},
+    is_full_route=True,
+    sampled_segment_count=2,
+    total_segment_count=2,
+  )
+
+  assert dq["source"] == "matched_drive_report"
+  assert dq["reference"]["score"] == 84
+  assert dq["modelHealth"]["model_label"] == "Scarab"
+
+  assert la["controlMode"] == "carrot"
+  assert la["openRoadSurgeCount"] >= 2
+  assert "open_road_surge" in la["findings"]
+  assert "low_speed_wide_gap" in la["findings"]
+  assert "curve_speed_mismatch" in la["findings"]
+
+  assert lat["steerControlType"] == "torque"
+  assert lat["curveSteerErrP95Deg"] >= 4.0
+  assert lat["curveSaturationRatePct"] > 12.0
+  assert "high_steer_tracking_error" in lat["findings"]
+  assert "curve_steer_saturation" in lat["findings"]
+  assert "lane_center_bias" in lat["findings"]
+
 

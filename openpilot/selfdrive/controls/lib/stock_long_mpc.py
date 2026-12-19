@@ -52,6 +52,7 @@ RADAR_RESIDUAL_DECAY_T = 2.0
 RADAR_RESIDUAL_W = np.exp(-T_IDXS / RADAR_RESIDUAL_DECAY_T)
 CLIP_MODEL_LEAD_ACCEL = 2.0
 LEAD_FALLBACK_RANGE = [2.5, 3.5]
+RADAR_TO_CAMERA = 1.52
 
 
 def _personality_key(personality) -> int:
@@ -94,6 +95,24 @@ def _radar_lead_active(radar_lead) -> bool:
   if radar_lead is None:
     return False
   return bool(getattr(radar_lead, "status", getattr(radar_lead, "present", False)))
+
+
+def _effective_vision_prob(model_lead, radar_lead, x_lead: float, v_lead: float) -> float:
+  raw_prob = float(getattr(radar_lead, "modelProb", 0.0))
+  model_prob = raw_prob if math.isfinite(raw_prob) else 0.0
+  if model_prob <= 0.5 and model_lead is not None:
+    ml_prob = float(getattr(model_lead, "prob", 0.0))
+    ml_x = getattr(model_lead, "x", ())
+    ml_v = getattr(model_lead, "v", ())
+    if math.isfinite(ml_prob) and ml_prob > 0.5 and len(ml_x) > 0 and len(ml_v) > 0:
+      vis_d = float(ml_x[0]) - RADAR_TO_CAMERA
+      vis_v = float(ml_v[0])
+      d_tol = max(10.0, 0.25 * max(x_lead, 10.0))
+      v_tol = max(6.0, 0.35 * max(abs(v_lead), 5.0))
+      if (math.isfinite(vis_d) and math.isfinite(vis_v)
+          and abs(vis_d - x_lead) <= d_tol and abs(vis_v - v_lead) <= v_tol):
+        model_prob = max(model_prob, ml_prob)
+  return model_prob
 
 
 class StockLongitudinalMpc:
@@ -193,20 +212,30 @@ class StockLongitudinalMpc:
     x_lead_traj = x_lead + np.cumsum(T_DIFFS * v_lead_traj)
     return np.column_stack((x_lead_traj, v_lead_traj))
 
-  def process_lead(self, model_lead, radar_lead) -> np.ndarray:
+  def process_lead(self, model_lead, radar_lead, *, e2e_accel: float | None = None) -> np.ndarray:
     v_ego = self.x0[1]
-    if _radar_lead_active(radar_lead):
+    lead_active = _radar_lead_active(radar_lead)
+    if lead_active:
       x_lead = float(radar_lead.dRel)
       v_lead = float(radar_lead.vLead)
       a_lead = float(radar_lead.aLeadK)
       a_lead_tau = float(radar_lead.aLeadTau) if float(getattr(radar_lead, "aLeadTau", 0.0)) > 0.0 else LEAD_ACCEL_TAU
-      model_prob = float(radar_lead.modelProb)
+      model_prob = _effective_vision_prob(model_lead, radar_lead, x_lead, v_lead)
     else:
       x_lead = 50.0
       v_lead = v_ego + 10.0
       a_lead = 0.0
       a_lead_tau = LEAD_ACCEL_TAU
       model_prob = 0.0
+
+    # Far SCC11 (yRel == 0) uncorroborated phantom-brake guard: prevent noisy
+    # adjacent/oncoming radar decel spikes from causing panic brakes when vision
+    # and E2E both indicate a clear path.
+    if (lead_active and bool(getattr(radar_lead, "radar", False))
+        and abs(float(getattr(radar_lead, "yRel", 0.0))) < 1e-3
+        and x_lead > 35.0 and model_prob < 0.35
+        and e2e_accel is not None and math.isfinite(e2e_accel) and e2e_accel > -0.25):
+      a_lead = max(a_lead, -0.5)
 
     min_x_lead = MIN_X_LEAD_FACTOR * (v_ego + v_lead) * (v_ego - v_lead) / (-ACCEL_MIN * 2.0)
     x_lead = float(np.clip(x_lead, min_x_lead, 1e8))
@@ -240,7 +269,8 @@ class StockLongitudinalMpc:
 
     return radar_xv
 
-  def update(self, modelV2, radarstate, personality=log.LongitudinalPersonality.standard) -> None:
+  def update(self, modelV2, radarstate, personality=log.LongitudinalPersonality.standard,
+             *, e2e_accel: float | None = None) -> None:
     t_follow = get_T_FOLLOW(personality)
     self.t_follow = t_follow
 
@@ -248,8 +278,8 @@ class StockLongitudinalMpc:
     lead_v3_0 = leads_v3[0] if len(leads_v3) > 0 else None
     lead_v3_1 = leads_v3[1] if len(leads_v3) > 1 else None
 
-    lead_xv_0 = self.process_lead(lead_v3_0, radarstate.leadOne)
-    lead_xv_1 = self.process_lead(lead_v3_1, radarstate.leadTwo)
+    lead_xv_0 = self.process_lead(lead_v3_0, radarstate.leadOne, e2e_accel=e2e_accel)
+    lead_xv_1 = self.process_lead(lead_v3_1, radarstate.leadTwo, e2e_accel=e2e_accel)
 
     lead_0_obstacle = lead_xv_0[:, 0] + get_stopped_equivalence_factor(lead_xv_0[:, 1])
     lead_1_obstacle = lead_xv_1[:, 0] + get_stopped_equivalence_factor(lead_xv_1[:, 1])
@@ -285,7 +315,7 @@ class StockLongitudinalMpc:
     if (
       _radar_lead_active(radarstate.leadOne)
       and np.any(lead_xv_0[FCW_IDXS, 0] - self.x_sol[FCW_IDXS, 0] < CRASH_DISTANCE)
-      and float(radarstate.leadOne.modelProb) > 0.9
+      and _effective_vision_prob(lead_v3_0, radarstate.leadOne, float(radarstate.leadOne.dRel), float(radarstate.leadOne.vLead)) > 0.9
     ):
       self.crash_cnt += 1
     else:

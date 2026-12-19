@@ -222,3 +222,116 @@ def test_stock_longitudinal_planner_hybrid_camera_bump_cap_and_publish():
   assert lp.allowThrottle is True
   assert lp.tFollow > 0.0
   assert A_CRUISE_MIN == -0.5
+
+
+def test_stock_should_stop_and_hyundai_ki_anti_creep():
+  from openpilot.selfdrive.controls.lib.longcontrol import LongControl
+  from openpilot.selfdrive.controls.lib.stock_longitudinal_planner import stock_should_stop
+
+  stopped_lead = _fake_radar_lead(status=True, d_rel=3.8, v_lead=0.2)
+  moving_lead = _fake_radar_lead(status=True, d_rel=3.8, v_lead=1.5)
+  far_lead = _fake_radar_lead(status=True, d_rel=6.0, v_lead=0.0)
+
+  # Close stopped lead triggers early stop at <= 0.75 m/s so Hyundai CanfdStopping asserts StopReq=1
+  assert stock_should_stop(0.65, -0.25, v_ego_stopping=0.3, radar_lead=stopped_lead) is True
+  # Moving lead, positive accel target, or far lead must not trigger early stop
+  assert stock_should_stop(0.65, -0.25, v_ego_stopping=0.3, radar_lead=moving_lead) is False
+  assert stock_should_stop(0.65, 0.15, v_ego_stopping=0.3, radar_lead=stopped_lead) is False
+  assert stock_should_stop(0.65, -0.25, v_ego_stopping=0.3, radar_lead=far_lead) is False
+  # Standard fallback below v_ego_stopping still applies without lead
+  assert stock_should_stop(0.25, -0.1, v_ego_stopping=0.3, radar_lead=None) is True
+  assert stock_should_stop(0.55, -0.1, v_ego_stopping=0.3, radar_lead=None) is False
+
+  # Hyundai OP 1.0 with kiV=[0.0] gets non-zero low-speed KI to overcome torque-converter creep
+  cp_hyundai = NS(
+    brand="hyundai",
+    flags=0,
+    openpilotLongitudinalControl=True,
+    longitudinalTuning=NS(kpBP=[0.0], kpV=[1.0], kiBP=[0.0], kiV=[0.0], kf=1.0),
+    stopAccel=-2.0,
+    stoppingDecelRate=0.8,
+  )
+  lc_stock = LongControl(cp_hyundai, stock_longitudinal_mode=True)
+  assert lc_stock.pid._k_p == ([0.0], [0.0])
+  assert lc_stock.pid._k_i == ([0.0, 3.0, 5.0], [0.20, 0.10, 0.0])
+  assert lc_stock.pid.k_f == 1.0
+
+  # Explicit non-zero KI or non-Hyundai keeps CP KI unchanged
+  cp_toyota = NS(
+    brand="toyota",
+    flags=0,
+    openpilotLongitudinalControl=True,
+    longitudinalTuning=NS(kpBP=[0.0], kpV=[0.0], kiBP=[0.0], kiV=[0.1], kf=1.0),
+    stopAccel=-2.0,
+    stoppingDecelRate=0.8,
+  )
+  lc_toyota = LongControl(cp_toyota, stock_longitudinal_mode=True)
+  assert lc_toyota.pid._k_i == ([0.0], [0.1])
+
+  # Carrot mode Hyundai fixed tuning remains untouched
+  lc_carrot = LongControl(cp_hyundai, stock_longitudinal_mode=False)
+  assert lc_carrot.pid._k_i == ([0.0], [0.0])
+  assert lc_carrot.pid._k_p == ([0.0], [1.0])
+
+
+def test_stock_accel_boost_open_road_cruise_catchup_and_gates():
+  from openpilot.selfdrive.controls.lib.stock_accel_boost import get_open_road_cruise_bias
+
+  assert get_open_road_cruise_bias(log.LongitudinalPersonality.moreRelaxed) == pytest.approx(0.18)
+  assert get_open_road_cruise_bias(log.LongitudinalPersonality.relaxed) == pytest.approx(0.22)
+  assert get_open_road_cruise_bias(log.LongitudinalPersonality.standard) == pytest.approx(0.32)
+  assert get_open_road_cruise_bias(log.LongitudinalPersonality.aggressive) == pytest.approx(0.45)
+
+  boost = AccelBoost(dt=0.05)
+  # Plan barely ahead of current speed (0 m/s ahead) -> legacy gate is weak, open-road assist lifts acceleration
+  mv2_flat = _fake_model_v2(v_x=15.0, plan_end_x=150.0)
+  sm_open = _make_sm(v_ego=15.0, v_cruise=90.0, personality=log.LongitudinalPersonality.moreRelaxed, model_v2=mv2_flat)
+  out = 0.05
+  for _ in range(40):
+    out = boost.update(sm_open, 0.05, curve_offset=0.0, camera_bump_capped=False, v_cruise=25.0, should_stop_e2e=False)
+  assert out > 0.18
+
+  # Any safety gate drops open-road cruise bias immediately
+  assert boost.update(sm_open, 0.05, curve_offset=-0.05, camera_bump_capped=False, v_cruise=25.0, should_stop_e2e=False) == pytest.approx(0.05)
+  boost.update(sm_open, 0.05, curve_offset=0.0, camera_bump_capped=False, v_cruise=25.0, should_stop_e2e=False)
+  assert boost.update(sm_open, 0.05, curve_offset=0.0, camera_bump_capped=True, v_cruise=25.0, should_stop_e2e=False) == pytest.approx(0.05)
+  assert boost.update(sm_open, 0.05, curve_offset=0.0, camera_bump_capped=False, v_cruise=25.0, should_stop_e2e=True) == pytest.approx(0.05)
+  assert boost.update(sm_open, -0.20, curve_offset=0.0, camera_bump_capped=False, v_cruise=25.0, should_stop_e2e=False) == pytest.approx(-0.20)
+
+  sm_lead = _make_sm(
+    v_ego=15.0, v_cruise=90.0, personality=log.LongitudinalPersonality.moreRelaxed, model_v2=mv2_flat,
+    lead0=_fake_radar_lead(status=True, d_rel=35.0, v_lead=15.0),
+  )
+  assert boost.update(sm_lead, 0.05, curve_offset=0.0, camera_bump_capped=False, v_cruise=25.0, should_stop_e2e=False) == pytest.approx(0.05)
+  assert boost.cruise_bias_filter.x == pytest.approx(0.0)
+
+
+def test_stock_mpc_scc11_vision_recovery_and_far_phantom_guard():
+  solver = FakeAcadosSolver()
+  mpc = StockLongitudinalMpc(solver=solver)
+  mpc.set_cur_state(15.0, 0.0)
+
+  # 1) SCC11 lead carries radar modelProb=0.0, but modelV2.leadsV3[0] matches distance/speed with prob=0.95 -> fusion activates
+  ml_brake = NS(prob=0.95, x=[31.5], v=[14.0], a=[0.0, -1.5, -2.5, -2.5, -2.0, -1.0])
+  ml_flat = NS(prob=0.95, x=[31.5], v=[14.0], a=[0.0] * 6)
+  scc_lead = NS(status=True, radar=True, yRel=0.0, dRel=30.0, vLead=14.0, aLeadK=0.0, aLeadTau=1.5, modelProb=0.0)
+
+  fused_xv = mpc.process_lead(ml_brake, scc_lead, e2e_accel=0.0)
+  flat_xv = mpc.process_lead(ml_flat, scc_lead, e2e_accel=0.0)
+  assert fused_xv[-1, 1] < flat_xv[-1, 1]
+  assert fused_xv[-1, 0] < flat_xv[-1, 0]
+
+  # 2) Far uncorroborated SCC11 target (dRel=50, yRel=0, low vision prob, E2E clear) clamps extreme -3.7 aLead spike
+  mpc.set_cur_state(23.0, 0.0)
+  ml_clear = NS(prob=0.10, x=[85.0], v=[21.0], a=[0.0] * 6)
+  scc_phantom = NS(status=True, radar=True, yRel=0.0, dRel=50.0, vLead=14.0, aLeadK=-3.7, aLeadTau=1.5, modelProb=0.0)
+  scc_mild = NS(status=True, radar=True, yRel=0.0, dRel=50.0, vLead=14.0, aLeadK=-0.5, aLeadTau=1.5, modelProb=0.0)
+  guarded_xv = mpc.process_lead(ml_clear, scc_phantom, e2e_accel=0.02)
+  mild_xv = mpc.process_lead(ml_clear, scc_mild, e2e_accel=0.02)
+  np.testing.assert_allclose(guarded_xv, mild_xv, atol=1e-6)
+
+  # 3) Close range (<= 35m) or E2E braking must NOT clamp radar deceleration
+  scc_close = NS(status=True, radar=True, yRel=0.0, dRel=25.0, vLead=10.0, aLeadK=-3.7, aLeadTau=1.5, modelProb=0.0)
+  scc_close_mild = NS(status=True, radar=True, yRel=0.0, dRel=25.0, vLead=10.0, aLeadK=-0.5, aLeadTau=1.5, modelProb=0.0)
+  assert mpc.process_lead(ml_clear, scc_close, e2e_accel=0.02)[2, 1] < mpc.process_lead(ml_clear, scc_close_mild, e2e_accel=0.02)[2, 1]
+  assert mpc.process_lead(ml_clear, scc_phantom, e2e_accel=-0.5)[2, 1] < mild_xv[2, 1]

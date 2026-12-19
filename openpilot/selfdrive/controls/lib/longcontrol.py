@@ -100,7 +100,12 @@ class LongControl:
   def _apply_stock_10_longitudinal_tuning(self):
     # openpilot 1.0 LongControl uses accel error (a_target - a_ego) with kp=0, ki from CP, kf=1.0.
     self.pid._k_p = ([0.0], [0.0])
-    self.pid._k_i = (self.CP.longitudinalTuning.kiBP, self.CP.longitudinalTuning.kiV)
+    ki_bp = list(self.CP.longitudinalTuning.kiBP)
+    ki_v = list(self.CP.longitudinalTuning.kiV)
+    if self.CP.brand == "hyundai" and (not ki_v or max(abs(float(v)) for v in ki_v) < 1e-6):
+      self.pid._k_i = ([0.0, 3.0, 5.0], [0.20, 0.10, 0.0])
+    else:
+      self.pid._k_i = (ki_bp, ki_v)
     self.pid.k_f = 1.0
     self.stopping_accel = float(self.CP.stopAccel)
 

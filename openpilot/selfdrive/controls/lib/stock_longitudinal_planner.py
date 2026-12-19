@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import numpy as np
 
 from openpilot.cereal import log
@@ -45,8 +46,18 @@ CAMERA_BUMP_DESIRED_SOURCES = frozenset({
 })
 
 
-def stock_should_stop(v_ego: float, a_target: float) -> bool:
-  return bool(v_ego < 0.3 and a_target < 0.1)
+def stock_should_stop(v_ego: float, a_target: float, *, v_ego_stopping: float = 0.3, radar_lead=None) -> bool:
+  v_stop = float(v_ego_stopping) if math.isfinite(v_ego_stopping) else 0.3
+  v_stop = max(0.3, v_stop)
+  if v_ego < v_stop and a_target < 0.1:
+    return True
+  if radar_lead is not None and bool(getattr(radar_lead, "status", False)):
+    d_rel = float(getattr(radar_lead, "dRel", 999.0))
+    v_lead = float(getattr(radar_lead, "vLead", 999.0))
+    if (math.isfinite(d_rel) and math.isfinite(v_lead)
+        and d_rel <= 4.5 and v_lead < 1.0 and v_ego < 0.75 and a_target < 0.1):
+      return True
+  return False
 
 
 def stock_get_accel_from_plan(speeds, accels, t_idxs, action_t: float = DT_MDL) -> float:
@@ -195,14 +206,20 @@ class StockLongitudinalPlanner:
 
     self.v_desired_filter.x = max(0.0, float(self.v_desired_filter.update(v_ego)))
 
+    roll = _read_live_roll(sm)
+    model_v2 = sm["modelV2"]
+    curve_offset = self.curve_speed.update(model_v2, roll)
+    output_a_target_e2e_raw = float(model_v2.action.desiredAcceleration) + curve_offset
+    output_should_stop_e2e = bool(model_v2.action.shouldStop)
+
     prev_accel_constraint = not (reset_state or bool(cs.standstill))
     self.mpc.set_weights(prev_accel_constraint, personality=personality)
     if self.CP.openpilotLongitudinalControl:
       self.mpc.set_cur_state(self.v_desired_filter.x, self.output_a_target)
-      self.mpc.update(sm["modelV2"], sm["radarState"], personality=personality)
+      self.mpc.update(model_v2, sm["radarState"], personality=personality, e2e_accel=output_a_target_e2e_raw)
     else:
       self.mpc.set_cur_state(v_ego, float(cs.aEgo))
-      self.mpc.update(None, sm["radarState"], personality=personality)
+      self.mpc.update(None, sm["radarState"], personality=personality, e2e_accel=output_a_target_e2e_raw)
 
     self.v_desired_trajectory = np.interp(CONTROL_N_T_IDX, T_IDXS_MPC, self.mpc.v_solution)
     self.a_desired_trajectory = np.interp(CONTROL_N_T_IDX, T_IDXS_MPC, self.mpc.a_solution)
@@ -214,23 +231,25 @@ class StockLongitudinalPlanner:
 
     a_prev = self.output_a_target
     action_t = float(self.CP.longitudinalActuatorDelay) + self.dt
+    v_ego_stopping = float(getattr(self.CP, "vEgoStopping", 0.3) or 0.3)
     output_a_target_mpc = stock_get_accel_from_plan(self.v_desired_trajectory, self.a_desired_trajectory, CONTROL_N_T_IDX, action_t=action_t)
-    output_should_stop_mpc = stock_should_stop(v_ego, output_a_target_mpc)
-
-    roll = _read_live_roll(sm)
-    model_v2 = sm["modelV2"]
-    curve_offset = self.curve_speed.update(model_v2, roll)
-    output_a_target_e2e = float(model_v2.action.desiredAcceleration) + curve_offset
-    output_should_stop_e2e = bool(model_v2.action.shouldStop)
+    output_should_stop_mpc = stock_should_stop(
+      v_ego,
+      output_a_target_mpc,
+      v_ego_stopping=v_ego_stopping,
+      radar_lead=sm["radarState"].leadOne,
+    )
 
     self.a_cruise = get_cruise_accel(v_cruise, self.v_desired_filter.x, self.a_cruise, self.output_a_target, self.dt, a_cruise_min)
-    cruise_should_stop = stock_should_stop(v_ego, self.a_cruise)
+    cruise_should_stop = stock_should_stop(v_ego, self.a_cruise, v_ego_stopping=v_ego_stopping)
 
     output_a_target_e2e = self.accel_boost.update(
       sm,
-      output_a_target_e2e,
+      output_a_target_e2e_raw,
       curve_offset,
       camera_bump_capped=camera_bump_capped,
+      v_cruise=v_cruise,
+      should_stop_e2e=output_should_stop_e2e,
     )
 
     candidates = [

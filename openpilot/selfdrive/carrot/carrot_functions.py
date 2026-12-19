@@ -1,3 +1,4 @@
+import math
 import time
 from enum import Enum
 
@@ -369,7 +370,8 @@ class CarrotPlanner:
     stop_x = self.xStopFilter2.process(stop_x)
     return stop_x
 
-  def check_model_stopping(self, v_cruise, v, v_ego, a_ego, model_x, y, d_rel):
+  def check_model_stopping(self, v_cruise, v, v_ego, a_ego, model_x, y, d_rel, *,
+                           model_desired_accel=None, steering_angle_deg=0.0, desired_source="", desired_speed_kph=0.0):
     v_ego_kph = v_ego * CV.MS_TO_KPH
     model_v = self.vFilter.process(v[-1])
 
@@ -389,13 +391,28 @@ class CarrotPlanner:
     if v_ego_kph < 10.0:
       stopSign = model_x < 35.0 and model_v < 12.0
     elif v_ego_kph < 82.0:
+      y_limit = float(np.interp(model_x, [40.0, 120.0], [5.0, 12.0]))
+      curve_or_bump_sources = ("vturn", "curve", "turn", "route", "bump", "hda_bump")
+      cam_sources = ("cam", "section", "police", "waze", "hda", "hda_section", "school")
+      source_blocks_stop = (
+        desired_source in curve_or_bump_sources
+        or (desired_source in cam_sources and (desired_speed_kph <= 0.0 or v_ego_kph > desired_speed_kph + 2.0))
+      )
+      scarab_stop_intent = bool(
+        model_desired_accel is not None and math.isfinite(model_desired_accel)
+        and model_desired_accel <= -0.35
+        and abs(steering_angle_deg) < 20.0
+        and not source_blocks_stop
+        and model_v < v[0] * 0.80
+      )
       stopSign = (model_x < d_rel - 3.0 and
                   model_x < np.interp(v[0] * 3.6, [60, 80], [120.0, 150]) and
-                  ((model_v < 3.0) or (model_v < v[0] * 0.7)) and
-                  abs(y[-1]) < 5.0)
+                  ((model_v < 3.0) or (model_v < v[0] * 0.7) or scarab_stop_intent) and
+                  abs(y[-1]) < y_limit)
       # 정상 주행 중 감속하는 경우(카메라 감속 등)에는 오감지가 많음.
-      # 회생 감속으로 v_cruise가 0인 경우에는 신호를 감지하도록 함.
-      if v_cruise != 0 and (self.xState == XState.e2eCruise and a_ego < -1.0):
+      # 회생 감속으로 v_cruise가 0인 경우 또는 Scarab의 명확한 신호 정지 의도인 경우에는 신호를 감지하도록 함.
+      strong_scarab_stop = (scarab_stop_intent and model_desired_accel <= -0.60 and model_v < v[0] * 0.65)
+      if v_cruise != 0 and (self.xState == XState.e2eCruise and a_ego < -1.0) and not strong_scarab_stop:
         stopSign = False
     else:
       stopSign = False
@@ -609,7 +626,23 @@ class CarrotPlanner:
       self.trafficState = TrafficState.off
       self.stopSignCount = self.startSignCount = 0
     else:
-      self.check_model_stopping(v_cruise, v, v_ego, a_ego, x[-1], y, radarstate.leadOne.dRel if lead_detected else 1000)
+      model_action = getattr(model, "action", None)
+      model_desired_accel = (
+        float(model_action.desiredAcceleration)
+        if model_action is not None and hasattr(model_action, "desiredAcceleration")
+        else None
+      )
+      carrot_man = get_carrot_man(sm)
+      desired_source = str(getattr(carrot_man, "desiredSource", "") or "").strip() if carrot_man is not None else ""
+      desired_speed_kph = float(getattr(carrot_man, "desiredSpeed", 0.0) or 0.0) if carrot_man is not None else 0.0
+      self.check_model_stopping(
+        v_cruise, v, v_ego, a_ego, x[-1], y,
+        radarstate.leadOne.dRel if lead_detected else 1000,
+        model_desired_accel=model_desired_accel,
+        steering_angle_deg=float(carstate.steeringAngleDeg),
+        desired_source=desired_source,
+        desired_speed_kph=desired_speed_kph,
+      )
 
     if self.myDrivingMode == DrivingMode.High or self.trafficLightDetectMode == 0:
       self.trafficState = TrafficState.off

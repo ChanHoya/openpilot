@@ -130,7 +130,7 @@ function createHarness() {
   for (const id of ids) byId.set(id, makeNode("div", { id }));
   byId.get("reportModalBackdrop").hidden = true;
 
-  const tabs = [0, 1, 2, 3].map((i) => {
+  const tabs = [0, 1, 2, 3, 4].map((i) => {
     const t = makeNode("button", { class: "modal-tab" });
     t.dataset.tab = String(i);
     return t;
@@ -346,6 +346,54 @@ test("model health card renders live Scarab check and Tab 4 displays embedded he
   assert.equal(byId.get("modalPageTitle").textContent, "4. 주행 모델 자동 점검 (Scarab)");
   assert.match(byId.get("modalBody").textContent, /31\.8 \/ 34\.0 ms/);
   assert.equal(tabs[3].classList.contains("is-active"), true);
+});
+
+test("Tab 5 renders control precision metrics and empty state fallback", () => {
+  const { ctx, byId, tabs } = createHarness();
+  ctx.openReportModal({
+    report_id: "20261220_090000",
+    score: 88,
+    grade: "A",
+    control_precision: {
+      has_data: true,
+      longitudinal: {
+        accel_track_err_rms: 0.31,
+        decel_track_err_rms: 0.24,
+        act_track_err_rms: 0.19,
+        two_stage_stop_count: 2,
+        departure_delay_avg_s: 0.52,
+        departure_count: 4,
+      },
+      lead_follow: {
+        follow_time_s: 320.5,
+        follow_ratio_pct: 61.2,
+        v_rel_rms: 0.85,
+        decel_reaction_avg_s: 0.74,
+        decel_event_count: 6,
+        accel_reaction_avg_s: 0.48,
+        accel_event_count: 5,
+      },
+      lateral: {
+        lat_err_rms: 0.18,
+        curve_lat_err_rms: 0.33,
+        saturation_pct: 9.4,
+        oscillation_count: 2,
+        angle_offset_avg_deg: 0.42,
+        active_time_s: 410.0,
+      },
+    },
+  }, 4);
+  assert.equal(byId.get("modalPageTitle").textContent, "5. 제어 정밀도 분석 (종·추종·횡)");
+  assert.equal(tabs[4].classList.contains("is-active"), true);
+  const body = byId.get("modalBody").textContent;
+  assert.match(body, /가감속 응답 · 정차 품질/);
+  assert.match(body, /2단 정지 2회/);
+  assert.match(body, /감속 0\.74s \(6회\)/);
+  assert.match(body, /코너 0\.33/);
+  assert.match(body, /토크 포화 9\.4%/);
+
+  ctx.openReportModal({ report_id: "legacy", score: 80, grade: "B" }, 4);
+  assert.match(byId.get("modalBody").textContent, /제어 정밀도 분석 데이터가 아직 없습니다/);
 });
 
 test("modal uses top-anchored fixed-height layout without footer navigation buttons", () => {

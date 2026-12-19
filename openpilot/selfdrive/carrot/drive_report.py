@@ -229,6 +229,51 @@ class DriveReportTracker:
     self._manual_peak_decel = 0.0
     self._hb_events: list[dict[str, Any]] = []
 
+    # Control precision metrics (O(1) per frame, zero per-frame allocations)
+    # 1. Longitudinal response & stop quality
+    self._cp_accel_err_sq = 0.0
+    self._cp_accel_err_w = 0.0
+    self._cp_decel_err_sq = 0.0
+    self._cp_decel_err_w = 0.0
+    self._cp_act_err_sq = 0.0
+    self._cp_act_err_w = 0.0
+    self._cp_stop_stage = 0  # 0=idle, 1=decel_seen, 2=released_seen
+    self._cp_stop_cooldown_until = -1e9
+    self._cp_two_stage_stop_count = 0
+    self._cp_dep_t0: float | None = None
+    self._cp_dep_delay_sum = 0.0
+    self._cp_dep_count = 0
+
+    # 2. Lead following responsiveness
+    self._cp_lead_follow_s = 0.0
+    self._cp_lead_vrel_sq = 0.0
+    self._cp_lead_vrel_w = 0.0
+    self._cp_lead_dec_armed = True
+    self._cp_lead_dec_t0: float | None = None
+    self._cp_lead_dec_cooldown_until = -1e9
+    self._cp_lead_dec_delay_sum = 0.0
+    self._cp_lead_dec_count = 0
+    self._cp_lead_acc_armed = True
+    self._cp_lead_acc_t0: float | None = None
+    self._cp_lead_acc_cooldown_until = -1e9
+    self._cp_lead_acc_delay_sum = 0.0
+    self._cp_lead_acc_count = 0
+
+    # 3. Lateral / cornering stability
+    self._cp_lat_err_sq = 0.0
+    self._cp_lat_err_w = 0.0
+    self._cp_curve_lat_err_sq = 0.0
+    self._cp_curve_lat_err_w = 0.0
+    self._cp_lat_active_s = 0.0
+    self._cp_lat_sat_s = 0.0
+    self._cp_osc_prev_sign = 0
+    self._cp_osc_window_start: float | None = None
+    self._cp_osc_flips = 0
+    self._cp_osc_cooldown_until = -1e9
+    self._cp_osc_count = 0
+    self._cp_angle_offset_sum = 0.0
+    self._cp_angle_offset_w = 0.0
+
   def _close_hard_brake_candidate(self, mono_t: float) -> None:
     if not self._hb_active:
       return
@@ -382,6 +427,53 @@ class DriveReportTracker:
     total_hb = self._auto_hb_count + self._manual_hb_count
     distance_km = round(self._distance_m / 1000.0, 2)
 
+    accel_track_err_rms = math.sqrt(self._cp_accel_err_sq / self._cp_accel_err_w) if self._cp_accel_err_w > 1e-6 else 0.0
+    decel_track_err_rms = math.sqrt(self._cp_decel_err_sq / self._cp_decel_err_w) if self._cp_decel_err_w > 1e-6 else 0.0
+    act_track_err_rms = math.sqrt(self._cp_act_err_sq / self._cp_act_err_w) if self._cp_act_err_w > 1e-6 else 0.0
+    dep_delay_avg = (self._cp_dep_delay_sum / self._cp_dep_count) if self._cp_dep_count > 0 else 0.0
+
+    follow_ratio_pct = (self._cp_lead_follow_s / self._moving_s * 100.0) if self._moving_s > 1e-3 else 0.0
+    v_rel_rms = math.sqrt(self._cp_lead_vrel_sq / self._cp_lead_vrel_w) if self._cp_lead_vrel_w > 1e-6 else 0.0
+    lead_dec_avg = (self._cp_lead_dec_delay_sum / self._cp_lead_dec_count) if self._cp_lead_dec_count > 0 else 0.0
+    lead_acc_avg = (self._cp_lead_acc_delay_sum / self._cp_lead_acc_count) if self._cp_lead_acc_count > 0 else 0.0
+
+    lat_err_rms = math.sqrt(self._cp_lat_err_sq / self._cp_lat_err_w) if self._cp_lat_err_w > 1e-6 else 0.0
+    curve_lat_err_rms = math.sqrt(self._cp_curve_lat_err_sq / self._cp_curve_lat_err_w) if self._cp_curve_lat_err_w > 1e-6 else 0.0
+    sat_pct = (self._cp_lat_sat_s / self._cp_lat_active_s * 100.0) if self._cp_lat_active_s > 1e-6 else 0.0
+    angle_offset_avg = (self._cp_angle_offset_sum / self._cp_angle_offset_w) if self._cp_angle_offset_w > 1e-6 else 0.0
+
+    control_precision = {
+      "has_data": bool(
+        self._cp_accel_err_w > 0 or self._cp_decel_err_w > 0 or self._cp_act_err_w > 0
+        or self._cp_lead_follow_s > 0 or self._cp_lat_active_s > 0
+      ),
+      "longitudinal": {
+        "accel_track_err_rms": round(accel_track_err_rms, 2),
+        "decel_track_err_rms": round(decel_track_err_rms, 2),
+        "act_track_err_rms": round(act_track_err_rms, 2),
+        "two_stage_stop_count": self._cp_two_stage_stop_count,
+        "departure_delay_avg_s": round(dep_delay_avg, 2),
+        "departure_count": self._cp_dep_count,
+      },
+      "lead_follow": {
+        "follow_time_s": round(self._cp_lead_follow_s, 1),
+        "follow_ratio_pct": round(follow_ratio_pct, 1),
+        "v_rel_rms": round(v_rel_rms, 2),
+        "decel_reaction_avg_s": round(lead_dec_avg, 2),
+        "decel_event_count": self._cp_lead_dec_count,
+        "accel_reaction_avg_s": round(lead_acc_avg, 2),
+        "accel_event_count": self._cp_lead_acc_count,
+      },
+      "lateral": {
+        "lat_err_rms": round(lat_err_rms, 2),
+        "curve_lat_err_rms": round(curve_lat_err_rms, 2),
+        "saturation_pct": round(sat_pct, 1),
+        "oscillation_count": self._cp_osc_count,
+        "angle_offset_avg_deg": round(angle_offset_avg, 2),
+        "active_time_s": round(self._cp_lat_active_s, 1),
+      },
+    }
+
     return {
       "schema_version": 1,
       "report_id": report_id,
@@ -450,6 +542,7 @@ class DriveReportTracker:
         "manual_peak_decel": round(self._manual_peak_decel, 2),
         "events": list(self._hb_events),
       },
+      "control_precision": control_precision,
       "file_path": "",
     }
 
@@ -471,6 +564,9 @@ class DriveReportTracker:
     selfdrive_state: Any = None,
     controls_state: Any = None,
     wall_t: float | None = None,
+    longitudinal_plan: Any = None,
+    radar_state: Any = None,
+    live_parameters: Any = None,
   ) -> dict[str, Any] | None:
     if car_state is None:
       return None
@@ -650,7 +746,264 @@ class DriveReportTracker:
         if a_ego < self._auto_peak_decel:
           self._auto_peak_decel = a_ego
 
+    self._update_control_precision(
+      mono_t=mono_t,
+      dt=dt,
+      v_ego=v_ego,
+      a_ego=a_ego,
+      is_moving=is_moving,
+      pedal_pressed=pedal_pressed,
+      steering_pressed=steering_pressed,
+      op_engaged=op_engaged,
+      cc_lat=cc_lat,
+      cc_long=cc_long,
+      car_control=car_control,
+      controls_state=controls_state,
+      longitudinal_plan=longitudinal_plan,
+      radar_state=radar_state,
+      live_parameters=live_parameters,
+    )
+
     return None
+
+  def _update_control_precision(
+    self,
+    *,
+    mono_t: float,
+    dt: float,
+    v_ego: float,
+    a_ego: float,
+    is_moving: bool,
+    pedal_pressed: bool,
+    steering_pressed: bool,
+    op_engaged: bool,
+    cc_lat: bool,
+    cc_long: bool,
+    car_control: Any,
+    controls_state: Any,
+    longitudinal_plan: Any,
+    radar_state: Any,
+    live_parameters: Any,
+  ) -> None:
+    long_auto = (cc_long if car_control is not None else op_engaged) and not pedal_pressed
+    lat_auto = (cc_lat if car_control is not None else op_engaged) and not steering_pressed
+
+    # Target acceleration from longitudinalPlan.accels[0]
+    a_target: float | None = None
+    if longitudinal_plan is not None:
+      accels = getattr(longitudinal_plan, "accels", None)
+      if accels is not None and len(accels) > 0:
+        try:
+          val = float(accels[0])
+          if math.isfinite(val):
+            a_target = val
+        except (TypeError, ValueError):
+          a_target = None
+
+    # Actuator accel command from carControl.actuators.accel
+    a_out: float | None = None
+    if car_control is not None:
+      actuators = getattr(car_control, "actuators", None)
+      if actuators is not None:
+        try:
+          val = float(getattr(actuators, "accel", float("nan")))
+          if math.isfinite(val):
+            a_out = val
+        except (TypeError, ValueError):
+          a_out = None
+
+    # 1. Longitudinal response & stop quality
+    if is_moving and long_auto:
+      if a_target is not None:
+        err = a_ego - a_target
+        if abs(err) <= 10.0:
+          if a_target >= 0.20:
+            self._cp_accel_err_sq += (err * err) * dt
+            self._cp_accel_err_w += dt
+          elif a_target <= -0.20:
+            self._cp_decel_err_sq += (err * err) * dt
+            self._cp_decel_err_w += dt
+      if a_out is not None and abs(a_out) >= 0.20:
+        err_out = a_ego - a_out
+        if abs(err_out) <= 10.0:
+          self._cp_act_err_sq += (err_out * err_out) * dt
+          self._cp_act_err_w += dt
+
+    if not long_auto or v_ego >= 5.0 or v_ego < 0.15:
+      self._cp_stop_stage = 0
+    elif 0.30 <= v_ego <= 4.5:
+      if self._cp_stop_stage == 0 and a_ego <= -0.55:
+        self._cp_stop_stage = 1
+      elif self._cp_stop_stage == 1 and a_ego >= -0.15 and v_ego > 0.35:
+        self._cp_stop_stage = 2
+      elif self._cp_stop_stage == 2 and a_ego <= -0.55 and mono_t >= self._cp_stop_cooldown_until:
+        self._cp_two_stage_stop_count += 1
+        self._cp_stop_stage = 0
+        self._cp_stop_cooldown_until = mono_t + 5.0
+
+    if self._cp_dep_t0 is None:
+      if long_auto and v_ego < 0.25 and a_target is not None and a_target >= 0.30:
+        self._cp_dep_t0 = mono_t
+    else:
+      elapsed = mono_t - self._cp_dep_t0
+      if not long_auto or (a_target is not None and a_target < 0.10) or elapsed > 4.0:
+        self._cp_dep_t0 = None
+      elif a_ego >= 0.20 or v_ego >= 0.45:
+        self._cp_dep_delay_sum += elapsed
+        self._cp_dep_count += 1
+        self._cp_dep_t0 = None
+
+    # 2. Lead following responsiveness
+    lead = getattr(radar_state, "leadOne", None) if radar_state is not None else None
+    valid_lead = False
+    d_rel = 0.0
+    v_rel = float("nan")
+    a_lead_k = float("nan")
+    if lead is not None and bool(getattr(lead, "status", False)):
+      try:
+        d_rel = float(getattr(lead, "dRel", float("nan")))
+        v_rel = float(getattr(lead, "vRel", float("nan")))
+        a_lead_k = float(getattr(lead, "aLeadK", float("nan")))
+        if math.isfinite(d_rel) and 0.0 < d_rel < 120.0:
+          valid_lead = True
+      except (TypeError, ValueError):
+        valid_lead = False
+
+    if valid_lead and is_moving:
+      self._cp_lead_follow_s += dt
+      if long_auto and d_rel < 60.0 and math.isfinite(v_rel):
+        self._cp_lead_vrel_sq += (v_rel * v_rel) * dt
+        self._cp_lead_vrel_w += dt
+
+    if valid_lead and long_auto and math.isfinite(a_lead_k):
+      if is_moving:
+        if a_lead_k > -0.35:
+          self._cp_lead_dec_armed = True
+        if (
+          self._cp_lead_dec_t0 is None
+          and self._cp_lead_dec_armed
+          and mono_t >= self._cp_lead_dec_cooldown_until
+          and a_lead_k <= -0.70
+          and (a_target is None or a_target > -0.30)
+        ):
+          self._cp_lead_dec_t0 = mono_t
+          self._cp_lead_dec_armed = False
+        if self._cp_lead_dec_t0 is not None:
+          elapsed = mono_t - self._cp_lead_dec_t0
+          if elapsed > 3.0:
+            self._cp_lead_dec_t0 = None
+          elif (a_target is not None and a_target <= -0.35) or a_ego <= -0.35:
+            self._cp_lead_dec_delay_sum += elapsed
+            self._cp_lead_dec_count += 1
+            self._cp_lead_dec_t0 = None
+            self._cp_lead_dec_cooldown_until = mono_t + 3.0
+      else:
+        self._cp_lead_dec_t0 = None
+
+      if math.isfinite(v_rel):
+        if a_lead_k < 0.25:
+          self._cp_lead_acc_armed = True
+        if (
+          self._cp_lead_acc_t0 is None
+          and self._cp_lead_acc_armed
+          and mono_t >= self._cp_lead_acc_cooldown_until
+          and a_lead_k >= 0.60
+          and v_rel >= 0.20
+          and (a_target is None or a_target < 0.20)
+        ):
+          self._cp_lead_acc_t0 = mono_t
+          self._cp_lead_acc_armed = False
+        if self._cp_lead_acc_t0 is not None:
+          elapsed = mono_t - self._cp_lead_acc_t0
+          if elapsed > 3.0:
+            self._cp_lead_acc_t0 = None
+          elif (a_target is not None and a_target >= 0.25) or a_ego >= 0.25:
+            self._cp_lead_acc_delay_sum += elapsed
+            self._cp_lead_acc_count += 1
+            self._cp_lead_acc_t0 = None
+            self._cp_lead_acc_cooldown_until = mono_t + 3.0
+      else:
+        self._cp_lead_acc_t0 = None
+    else:
+      self._cp_lead_dec_t0 = None
+      self._cp_lead_acc_t0 = None
+
+    # 3. Lateral / cornering stability
+    torque_state = None
+    if controls_state is not None:
+      lcs = getattr(controls_state, "lateralControlState", None)
+      if lcs is not None:
+        which_fn = getattr(lcs, "which", None)
+        if callable(which_fn):
+          try:
+            if which_fn() == "torqueState":
+              torque_state = lcs.torqueState
+          except Exception:
+            torque_state = None
+        else:
+          torque_state = getattr(lcs, "torqueState", None)
+
+    if is_moving and lat_auto and torque_state is not None:
+      self._cp_lat_active_s += dt
+      try:
+        output = float(getattr(torque_state, "output", 0.0) or 0.0)
+      except (TypeError, ValueError):
+        output = 0.0
+      saturated = bool(getattr(torque_state, "saturated", False)) or (math.isfinite(output) and abs(output) >= 0.95)
+      if saturated:
+        self._cp_lat_sat_s += dt
+
+      try:
+        actual_lat = float(getattr(torque_state, "actualLateralAccel", float("nan")))
+        desired_lat = float(getattr(torque_state, "desiredLateralAccel", float("nan")))
+      except (TypeError, ValueError):
+        actual_lat = float("nan")
+        desired_lat = float("nan")
+
+      if math.isfinite(actual_lat) and math.isfinite(desired_lat):
+        err = actual_lat - desired_lat
+        if abs(err) <= 8.0:
+          self._cp_lat_err_sq += (err * err) * dt
+          self._cp_lat_err_w += dt
+          if abs(desired_lat) >= 0.60:
+            self._cp_curve_lat_err_sq += (err * err) * dt
+            self._cp_curve_lat_err_w += dt
+        if abs(desired_lat) >= 0.45:
+          if abs(err) >= 0.15:
+            sign = 1 if err > 0.0 else -1
+            if self._cp_osc_prev_sign != 0 and sign != self._cp_osc_prev_sign:
+              if self._cp_osc_window_start is None or (mono_t - self._cp_osc_window_start) > 2.5:
+                self._cp_osc_window_start = mono_t
+                self._cp_osc_flips = 1
+              else:
+                self._cp_osc_flips += 1
+                if self._cp_osc_flips >= 3 and mono_t >= self._cp_osc_cooldown_until:
+                  self._cp_osc_count += 1
+                  self._cp_osc_cooldown_until = mono_t + 4.0
+                  self._cp_osc_flips = 0
+                  self._cp_osc_window_start = None
+            self._cp_osc_prev_sign = sign
+        else:
+          self._cp_osc_prev_sign = 0
+          self._cp_osc_flips = 0
+          self._cp_osc_window_start = None
+      else:
+        self._cp_osc_prev_sign = 0
+        self._cp_osc_flips = 0
+        self._cp_osc_window_start = None
+    else:
+      self._cp_osc_prev_sign = 0
+      self._cp_osc_flips = 0
+      self._cp_osc_window_start = None
+
+    if live_parameters is not None and is_moving:
+      try:
+        angle_offset = float(getattr(live_parameters, "angleOffsetDeg", float("nan")))
+        if math.isfinite(angle_offset) and abs(angle_offset) <= 15.0:
+          self._cp_angle_offset_sum += angle_offset * dt
+          self._cp_angle_offset_w += dt
+      except (TypeError, ValueError):
+        pass
 
 
 class DriveReportStore:

@@ -407,6 +407,7 @@ function _compactDriveQualityForPrompt(dq) {
     totalSegments: dq.totalSegments,
     reference: dq.reference,
     modelHealth: dq.modelHealth,
+    controlPrecision: dq.controlPrecision || dq.reference?.control_precision || null,
   };
 }
 
@@ -496,7 +497,7 @@ ${paramDescSection}${codeReferenceSection}
 ${userText}
 
 CRITICAL INSTRUCTIONS:
-1. Ground your technical explanation strictly on the provided Drive Report Quality Reference, Longitudinal/Lateral Diagnostics, Source Code Reference, Parameter Definitions, and carrotMan telemetry (desiredSpeed, desiredSource, vTurnSpeed).
+1. Ground your technical explanation strictly on the provided Drive Report Quality Reference (including controlPrecision when present: accel/decel tracking error, 2-stage stops, departure delay, lead reaction delay, curve lateral error, torque saturation, corner oscillation), Longitudinal/Lateral Diagnostics, Source Code Reference, Parameter Definitions, and carrotMan telemetry (desiredSpeed, desiredSource, vTurnSpeed).
 2. Always evaluate BOTH longitudinal and lateral control in your diagnosis, explicitly citing the Drive Report score/grade and deductions when available.
 3. Do NOT assume control contention between Eco and Curve deceleration; check the min() speed arbitration code snippet.
 4. If a turn/curve was not decelerated, check if TurnSpeedControlMode excluded vturn (Mode 3 excludes vision vturn!) or if desiredSource was 'model' instead of 'vturn'.
@@ -534,6 +535,7 @@ export function buildComprehensiveEvaluation(telemetryData, options = {}) {
   const refRatios = ref.ratios || {};
   const refHb = ref.hard_brakes || {};
   const mh = dqRaw?.modelHealth || null;
+  const cp = dqRaw?.controlPrecision || ref.control_precision || null;
 
   const isCarrotOp1 = String(currentParams.LongitudinalControlMode ?? "0").trim() === "1" || la?.controlMode === "op1_hybrid";
   const modeLabel = la?.controlModeLabel || (isCarrotOp1 ? "OP 1.0 순정(하이브리드)" : "CarrotPilot");
@@ -588,6 +590,7 @@ export function buildComprehensiveEvaluation(telemetryData, options = {}) {
       autoPeakDecel: Number(refHb.auto_peak_decel ?? 0),
       manualPeakDecel: Number(refHb.manual_peak_decel ?? 0),
     },
+    controlPrecision: cp,
     deductions: Array.isArray(ref.deductions) ? ref.deductions : [],
     modelHealth: mh,
     sampledSegments: dqRaw?.sampledSegments || telemetryData?.sampledSegmentCount || telemetryData?.segmentCount || 1,
@@ -653,6 +656,31 @@ export function buildComprehensiveEvaluation(telemetryData, options = {}) {
         : lang === "zh" ? `弯道减速未充分触发 (${la?.curveSpeedMismatchCount ?? 0} 帧) — 请检查 TurnSpeedControlMode。`
         : `코너 감속 미반영(${la?.curveSpeedMismatchCount ?? 0}회)이 감지되어 TurnSpeedControlMode 점검이 필요합니다.`
     );
+  }
+  if (cp?.has_data) {
+    const cpLong = cp.longitudinal || {};
+    const cpLead = cp.lead_follow || {};
+    if (Number(cpLong.two_stage_stop_count || 0) >= 1) {
+      longImprovements.push(
+        lang === "en" ? `Two-stage stop events detected (${cpLong.two_stage_stop_count} times).`
+          : lang === "zh" ? `检测到二段刹停 (${cpLong.two_stage_stop_count} 次)。`
+          : `정차 직전 재감속(2단 정지)이 ${cpLong.two_stage_stop_count}회 감지되었습니다.`
+      );
+    }
+    if (Number(cpLead.decel_reaction_avg_s || 0) >= 0.70) {
+      longImprovements.push(
+        lang === "en" ? `Slow lead deceleration reaction (${Number(cpLead.decel_reaction_avg_s).toFixed(2)}s avg).`
+          : lang === "zh" ? `前车减速响应偏慢 (均值 ${Number(cpLead.decel_reaction_avg_s).toFixed(2)}s)。`
+          : `선행차 감속 반응 지연이 평균 ${Number(cpLead.decel_reaction_avg_s).toFixed(2)}초로 다소 느립니다.`
+      );
+    }
+    if (Number(cpLong.accel_track_err_rms || 0) >= 0.45) {
+      longImprovements.push(
+        lang === "en" ? `Acceleration tracking error RMS is elevated (${Number(cpLong.accel_track_err_rms).toFixed(2)} m/s²).`
+          : lang === "zh" ? `加速跟踪误差 RMS 偏高 (${Number(cpLong.accel_track_err_rms).toFixed(2)} m/s²)。`
+          : `목표 대비 실제 가속 추종 오차(RMS ${Number(cpLong.accel_track_err_rms).toFixed(2)} m/s²)가 다소 큽니다.`
+      );
+    }
   }
 
   const longitudinalReview = {
@@ -735,6 +763,30 @@ export function buildComprehensiveEvaluation(telemetryData, options = {}) {
         : lang === "zh" ? `检测到驾驶员手动转向修正 ${lat?.steerOverrideCount ?? 0} 次 (弯道 ${lat?.curveSteerOverrideCount ?? 0} 次)。`
         : `운전자 조향 수동 개입 ${lat?.steerOverrideCount ?? 0}회(커브 ${lat?.curveSteerOverrideCount ?? 0}회)가 발생했습니다.`
     );
+  }
+  if (cp?.has_data) {
+    const cpLat = cp.lateral || {};
+    if (Number(cpLat.curve_lat_err_rms || 0) >= 0.30) {
+      latImprovements.push(
+        lang === "en" ? `Corner lateral accel tracking error RMS is high (${Number(cpLat.curve_lat_err_rms).toFixed(2)} m/s²).`
+          : lang === "zh" ? `弯道横向加速度跟踪误差 RMS 偏高 (${Number(cpLat.curve_lat_err_rms).toFixed(2)} m/s²)。`
+          : `코너 횡가속도 추종 오차(RMS ${Number(cpLat.curve_lat_err_rms).toFixed(2)} m/s²)가 다소 큽니다.`
+      );
+    }
+    if (Number(cpLat.saturation_pct || 0) >= 8.0) {
+      latImprovements.push(
+        lang === "en" ? `Steering torque saturated for ${Number(cpLat.saturation_pct).toFixed(1)}% of active time.`
+          : lang === "zh" ? `转向扭矩饱和占比达 ${Number(cpLat.saturation_pct).toFixed(1)}%。`
+          : `조향 토크 포화 비율(${Number(cpLat.saturation_pct).toFixed(1)}%)이 높습니다.`
+      );
+    }
+    if (Number(cpLat.oscillation_count || 0) >= 2) {
+      latImprovements.push(
+        lang === "en" ? `Corner steering oscillation detected (${cpLat.oscillation_count} events).`
+          : lang === "zh" ? `检测到弯道转向振荡 (${cpLat.oscillation_count} 次)。`
+          : `코너 조향 진동(헌팅)이 ${cpLat.oscillation_count}회 감지되었습니다.`
+      );
+    }
   }
 
   const lateralReview = {

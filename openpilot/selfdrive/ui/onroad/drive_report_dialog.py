@@ -66,6 +66,7 @@ PAGE_TITLES = (
   "2. 주행 속도 및 승차감 품질",
   "3. 급정거 분석 · 로컬 저장",
   "4. 주행 모델 자동 점검",
+  "5. 제어 정밀도 분석 (종·추종·횡)",
 )
 
 NAV_TABS = (
@@ -73,6 +74,7 @@ NAV_TABS = (
   ("2. 속도·승차감", "품질점수"),
   ("3. 급정거·저장", "저장기록"),
   ("4. 모델 진단", "모델"),
+  ("5. 제어 정밀도", "제어"),
 )
 
 
@@ -582,12 +584,12 @@ class DriveReportDialog(Widget):
       TextAlignment.LEFT,
     )
 
-    # 4 Vertical Page Tabs (360..812 inside 940px panel height, leaving >=32px gap above history button)
+    # 5 Vertical Page Tabs (360..820 inside 940px panel height, leaving 24px gap above history button)
     health_snap = self._get_model_health()
     health_badge = _health_badge_text(str(health_snap.get("status") or ""))
     tab_y = rail.y + 360.0 * s
-    tab_h = 104.0 * s
-    tab_gap = 12.0 * s
+    tab_h = 84.0 * s
+    tab_gap = 10.0 * s
     for idx, (title, sub) in enumerate(NAV_TABS):
       y = tab_y + idx * (tab_h + tab_gap)
       rect = rl.Rectangle(rx, y, rw, tab_h)
@@ -606,25 +608,25 @@ class DriveReportDialog(Widget):
       )
 
       gui_label(
-        rl.Rectangle(rect.x + 20.0 * s, rect.y + 12.0 * s, rect.width - 156.0 * s, 42.0 * s),
+        rl.Rectangle(rect.x + 20.0 * s, rect.y + 10.0 * s, rect.width - 156.0 * s, 36.0 * s),
         title,
-        int(30 * s),
+        int(27 * s),
         rl.WHITE if active else TEXT_PRIMARY,
         FontWeight.BOLD,
         TextAlignment.LEFT,
       )
       gui_label(
-        rl.Rectangle(rect.x + 20.0 * s, rect.y + 56.0 * s, rect.width - 40.0 * s, 34.0 * s),
+        rl.Rectangle(rect.x + 20.0 * s, rect.y + 48.0 * s, rect.width - 40.0 * s, 28.0 * s),
         f"페이지 {idx + 1} / {len(NAV_TABS)}",
-        int(23 * s),
+        int(21 * s),
         rl.Color(219, 234, 254, 255) if active else TEXT_MUTED,
         FontWeight.NORMAL,
         TextAlignment.LEFT,
       )
       gui_label(
-        rl.Rectangle(rect.x + rect.width - 148.0 * s, rect.y + 14.0 * s, 128.0 * s, 40.0 * s),
+        rl.Rectangle(rect.x + rect.width - 148.0 * s, rect.y + 12.0 * s, 128.0 * s, 34.0 * s),
         badge_txt,
-        int(24 * s),
+        int(22 * s),
         badge_col,
         FontWeight.SEMI_BOLD,
         TextAlignment.RIGHT,
@@ -711,8 +713,10 @@ class DriveReportDialog(Widget):
         self._render_page_speed(body, s)
       elif self._page == 2:
         self._render_page_hard_brake(body, s)
-      else:
+      elif self._page == 3:
         self._render_page_model_health(body, s)
+      else:
+        self._render_page_control_precision(body, s)
       total_pages = len(NAV_TABS)
       cur_page = self._page
 
@@ -1510,6 +1514,129 @@ class DriveReportDialog(Widget):
         rl.Rectangle(tx, card.y + card.height - 46.0 * s, tw, 34.0 * s),
         foot_txt,
         int(24 * s),
+        TEXT_MUTED,
+        FontWeight.MEDIUM,
+        TextAlignment.LEFT,
+      )
+
+  def _render_page_control_precision(self, body: rl.Rectangle, s: float) -> None:
+    cp = self._report.get("control_precision")
+    if not isinstance(cp, dict) or not cp.get("has_data"):
+      empty_card = rl.Rectangle(body.x, body.y, body.width, body.height)
+      rl.draw_rectangle_rounded(empty_card, 0.08, 10, BG_CARD)
+      rl.draw_rectangle_rounded_lines_ex(empty_card, 0.08, 10, max(1.0, 1.5 * s), BORDER_SUBTLE)
+      gui_label(
+        rl.Rectangle(body.x + 48.0 * s, body.y + body.height * 0.36, body.width - 96.0 * s, 56.0 * s),
+        "제어 정밀도 분석 데이터가 아직 없습니다.",
+        int(36 * s),
+        TEXT_PRIMARY,
+        FontWeight.BOLD,
+        TextAlignment.CENTER,
+      )
+      gui_label(
+        rl.Rectangle(body.x + 48.0 * s, body.y + body.height * 0.48, body.width - 96.0 * s, 44.0 * s),
+        "다음 주행부터 가감속 응답 · 선행차 추종 · 코너 조향 정밀도가 자동 기록됩니다.",
+        int(26 * s),
+        TEXT_MUTED,
+        FontWeight.MEDIUM,
+        TextAlignment.CENTER,
+      )
+      return
+
+    lg = cp.get("longitudinal") or {}
+    lf = cp.get("lead_follow") or {}
+    lt = cp.get("lateral") or {}
+
+    acc_err = float(lg.get("accel_track_err_rms") or 0.0)
+    dec_err = float(lg.get("decel_track_err_rms") or 0.0)
+    act_err = float(lg.get("act_track_err_rms") or 0.0)
+    two_stop = int(lg.get("two_stage_stop_count") or 0)
+    dep_delay = float(lg.get("departure_delay_avg_s") or 0.0)
+    dep_cnt = int(lg.get("departure_count") or 0)
+
+    lead_dec = float(lf.get("decel_reaction_avg_s") or 0.0)
+    lead_dec_cnt = int(lf.get("decel_event_count") or 0)
+    lead_acc = float(lf.get("accel_reaction_avg_s") or 0.0)
+    lead_acc_cnt = int(lf.get("accel_event_count") or 0)
+    v_rel_rms = float(lf.get("v_rel_rms") or 0.0)
+    follow_pct = float(lf.get("follow_ratio_pct") or 0.0)
+
+    lat_err = float(lt.get("lat_err_rms") or 0.0)
+    curve_err = float(lt.get("curve_lat_err_rms") or 0.0)
+    sat_pct = float(lt.get("saturation_pct") or 0.0)
+    osc_cnt = int(lt.get("oscillation_count") or 0)
+    ang_off = float(lt.get("angle_offset_avg_deg") or 0.0)
+
+    long_col = COLOR_AUTO if (two_stop == 0 and acc_err < 0.45 and dec_err < 0.45) else COLOR_STEER
+    lead_col = COLOR_PEDAL_LIGHT if (lead_dec < 0.70 and lead_acc < 0.70) else COLOR_STEER
+    lat_col = COLOR_AUTO if (curve_err < 0.30 and sat_pct < 8.0 and osc_cnt < 2) else COLOR_STEER
+
+    cards = (
+      (
+        "가감속 응답 · 정차 품질",
+        "longitudinalPlan / actuators / aEgo",
+        f"가속 오차 {acc_err:.2f} · 감속 오차 {dec_err:.2f} m/s²",
+        f"2단 정지 {two_stop}회 · 출발 지연 {dep_delay:.2f}s ({dep_cnt}회) · 액추에이터 오차 {act_err:.2f} m/s²",
+        long_col,
+      ),
+      (
+        "선행차 추종 반응성",
+        "radarState.leadOne / vRel / aLeadK",
+        f"감속 반응 {lead_dec:.2f}s ({lead_dec_cnt}회) · 출발 반응 {lead_acc:.2f}s ({lead_acc_cnt}회)",
+        f"상대속도 vRel RMS {v_rel_rms:.2f} m/s · 추종 비율 {follow_pct:.1f}%",
+        lead_col,
+      ),
+      (
+        "코너 조향 안정성",
+        "torqueState / angleOffsetDeg",
+        f"횡가속 오차 {lat_err:.2f} (코너 {curve_err:.2f}) m/s²",
+        f"토크 포화 {sat_pct:.1f}% · 코너 진동 {osc_cnt}회 · 각도 오프셋 {ang_off:+.2f}°",
+        lat_col,
+      ),
+    )
+
+    gap = 18.0 * s
+    card_h = (body.height - 2.0 * gap) / 3.0
+    for idx, (title, sub, val_txt, foot_txt, stripe_col) in enumerate(cards):
+      card = rl.Rectangle(body.x, body.y + idx * (card_h + gap), body.width, card_h)
+      rl.draw_rectangle_rounded(card, 0.08, 10, BG_CARD)
+      rl.draw_rectangle_rounded_lines_ex(card, 0.08, 10, max(1.0, 1.5 * s), BORDER_SUBTLE)
+      rl.draw_rectangle_rounded(
+        rl.Rectangle(card.x + 20.0 * s, card.y + 22.0 * s, 10.0 * s, card.height - 44.0 * s),
+        0.5,
+        6,
+        stripe_col,
+      )
+      tx = card.x + 48.0 * s
+      tw = card.width - 76.0 * s
+      gui_label(
+        rl.Rectangle(tx, card.y + 18.0 * s, tw * 0.58, 42.0 * s),
+        title,
+        int(33 * s),
+        TEXT_PRIMARY,
+        FontWeight.BOLD,
+        TextAlignment.LEFT,
+      )
+      gui_label(
+        rl.Rectangle(tx + tw * 0.52, card.y + 22.0 * s, tw * 0.48, 34.0 * s),
+        sub,
+        int(23 * s),
+        TEXT_MUTED,
+        FontWeight.NORMAL,
+        TextAlignment.RIGHT,
+      )
+      gui_label(
+        rl.Rectangle(tx, card.y + card.height * 0.36, tw, 58.0 * s),
+        val_txt,
+        int(42 * s),
+        stripe_col,
+        FontWeight.BOLD,
+        TextAlignment.LEFT,
+      )
+      gui_label(
+        rl.Rectangle(tx, card.y + card.height - 50.0 * s, tw, 36.0 * s),
+        foot_txt,
+        int(25 * s),
         TEXT_MUTED,
         FontWeight.MEDIUM,
         TextAlignment.LEFT,

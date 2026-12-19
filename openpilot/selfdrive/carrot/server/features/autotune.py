@@ -461,7 +461,7 @@ def _percentile(values: list[float], q: float) -> float:
 
 
 def _compact_drive_report(report: dict[str, Any]) -> dict[str, Any]:
-  return {
+  compact = {
     "report_id": report.get("report_id", ""),
     "time_range_label": report.get("time_range_label", ""),
     "vehicle_name": report.get("vehicle_name", ""),
@@ -478,6 +478,9 @@ def _compact_drive_report(report: dict[str, Any]) -> dict[str, Any]:
     "deductions": list(report.get("deductions") or []),
     "controls": dict(report.get("controls") or {}),
   }
+  if isinstance(report.get("control_precision"), dict):
+    compact["control_precision"] = dict(report["control_precision"])
+  return compact
 
 
 def _find_matched_drive_report(
@@ -983,6 +986,11 @@ def _compute_comprehensive_analysis(
     "computed": computed_quality,
     "matchedReport": matched_report,
     "modelHealth": model_health,
+    "controlPrecision": (
+      matched_report.get("control_precision")
+      if isinstance(matched_report, dict) and isinstance(matched_report.get("control_precision"), dict)
+      else None
+    ),
   }
 
   # Longitudinal findings & structured diagnostics

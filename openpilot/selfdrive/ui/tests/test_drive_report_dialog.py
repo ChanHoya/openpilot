@@ -802,4 +802,164 @@ def test_top_center_mode_button_draws_equal_size_comma_and_carrot_logos(mock_ray
   assert loaded_paths == ["icons/carrot_web.png", "icons_mici/settings/comma_icon.png"]
 
 
+def test_control_precision_tracker_forwarding_and_tab5(tmp_path, mock_raylib, monkeypatch):
+  tracker = DriveReportTracker(vehicle_name="GENESIS G80", min_distance_m=10.0, min_duration_s=5.0)
+  dt = 0.2
+
+  def make_step(
+    t, *, v, a, a_tgt=0.0, a_out=0.0, lead_ok=False, d_rel=20.0, v_rel=0.0, a_lead=0.0,
+    actual_lat=0.0, desired_lat=0.0, sat=False, torque_out=0.2, angle_off=0.5, gear="drive",
+  ):
+    cs = NS(gearShifter=gear, vEgo=v, aEgo=a, steeringPressed=False, gasPressed=False, brakePressed=False)
+    cc = NS(enabled=True, latActive=True, longActive=True, actuators=NS(accel=a_out))
+    sd = NS(enabled=True)
+    ts = NS(actualLateralAccel=actual_lat, desiredLateralAccel=desired_lat, output=torque_out, saturated=sat)
+    ctrl = NS(curvature=0.002, lateralControlState=NS(torqueState=ts))
+    lp = NS(accels=[a_tgt])
+    rs = NS(leadOne=NS(status=lead_ok, dRel=d_rel, vRel=v_rel, aLeadK=a_lead))
+    lparam = NS(angleOffsetDeg=angle_off)
+    return tracker.update(t, cs, cc, sd, ctrl, wall_t=1000.0 + t, longitudinal_plan=lp, radar_state=rs, live_parameters=lparam)
+
+  t = 0.0
+  # Kick off trip out of park
+  make_step(t, v=1.0, a=0.2)
+  # 1) Accel tracking (a_tgt=1.0, a=0.5 -> err=-0.5; a_out=0.8 -> err_out=-0.3)
+  for _ in range(5):
+    t += dt
+    make_step(t, v=8.0, a=0.5, a_tgt=1.0, a_out=0.8)
+  # 2) Decel tracking (a_tgt=-1.0, a=-0.6 -> err=0.4)
+  for _ in range(5):
+    t += dt
+    make_step(t, v=8.0, a=-0.6, a_tgt=-1.0, a_out=-0.8)
+  # 3) Two-stage stop sequence inside 0.30..4.5 m/s: decel -> release -> decel
+  t += dt
+  make_step(t, v=2.0, a=-0.7, a_tgt=-0.7, a_out=-0.7)
+  t += dt
+  make_step(t, v=1.5, a=-0.1, a_tgt=-0.1, a_out=-0.1)
+  t += dt
+  make_step(t, v=1.2, a=-0.65, a_tgt=-0.65, a_out=-0.65)
+  # 4) Departure delay from standstill: target>=0.30 at t_dep, responds 0.4s later
+  t += dt
+  make_step(t, v=0.0, a=0.0, a_tgt=0.5)
+  t += dt
+  make_step(t, v=0.0, a=0.0, a_tgt=0.5)
+  t += dt
+  make_step(t, v=0.2, a=0.35, a_tgt=0.5)
+  # 5) Lead decel reaction (0.4s) and lead accel reaction (0.2s) with v_rel=1.0
+  t += dt
+  make_step(t, v=10.0, a=0.0, a_tgt=0.0, lead_ok=True, d_rel=25.0, v_rel=1.0, a_lead=0.0)
+  t += dt
+  make_step(t, v=10.0, a=0.0, a_tgt=0.0, lead_ok=True, d_rel=25.0, v_rel=1.0, a_lead=-0.9)
+  t += dt
+  make_step(t, v=10.0, a=0.0, a_tgt=-0.1, lead_ok=True, d_rel=24.0, v_rel=1.0, a_lead=-0.9)
+  t += dt
+  make_step(t, v=10.0, a=-0.4, a_tgt=-0.5, lead_ok=True, d_rel=23.0, v_rel=1.0, a_lead=-0.9)
+  t += dt
+  make_step(t, v=10.0, a=0.0, a_tgt=0.0, lead_ok=True, d_rel=23.0, v_rel=1.0, a_lead=0.0)
+  t += dt
+  make_step(t, v=10.0, a=0.0, a_tgt=0.0, lead_ok=True, d_rel=24.0, v_rel=1.0, a_lead=0.8)
+  t += dt
+  make_step(t, v=10.0, a=0.3, a_tgt=0.4, lead_ok=True, d_rel=25.0, v_rel=1.0, a_lead=0.8)
+  # 6) Corner oscillation + saturation + angle offset
+  for idx, err in enumerate((0.4, -0.4, 0.4, -0.4, 0.4)):
+    t += dt
+    make_step(
+      t, v=12.0, a=0.0, a_tgt=0.0,
+      desired_lat=1.0, actual_lat=1.0 + err,
+      sat=(idx % 2 == 0), torque_out=0.98 if (idx % 2 == 0) else 0.4,
+      angle_off=1.0,
+    )
+  # Finalize by shifting to park
+  t += dt
+  report = make_step(t, v=0.0, a=0.0, gear="park")
+  assert report is not None
+  cp = report["control_precision"]
+  assert cp["has_data"] is True
+
+  lg = cp["longitudinal"]
+  # Accel: 5x err=-0.5 plus 1x err=-0.1 during lead accel step -> sqrt(1.26/6) ~= 0.46
+  assert lg["accel_track_err_rms"] == pytest.approx(0.46, abs=0.02)
+  # Decel: 5x err=0.4, 2x err=0.0 (two-stage stop), 1x err=0.1 (lead decel) -> sqrt(0.81/8) ~= 0.32
+  assert lg["decel_track_err_rms"] == pytest.approx(0.32, abs=0.02)
+  assert lg["act_track_err_rms"] > 0.0
+  assert lg["two_stage_stop_count"] == 1
+  assert lg["departure_count"] == 1
+  assert lg["departure_delay_avg_s"] == pytest.approx(0.4, abs=0.02)
+
+  lf = cp["lead_follow"]
+  assert lf["follow_time_s"] > 0.0
+  assert lf["follow_ratio_pct"] > 0.0
+  assert lf["v_rel_rms"] == pytest.approx(1.0, abs=0.01)
+  assert lf["decel_event_count"] == 1
+  assert lf["decel_reaction_avg_s"] == pytest.approx(0.4, abs=0.02)
+  assert lf["accel_event_count"] == 1
+  assert lf["accel_reaction_avg_s"] == pytest.approx(0.2, abs=0.02)
+
+  lt = cp["lateral"]
+  assert lt["curve_lat_err_rms"] == pytest.approx(0.4, abs=0.01)
+  assert lt["saturation_pct"] > 0.0
+  assert lt["oscillation_count"] == 1
+  assert lt["angle_offset_avg_deg"] > 0.5
+
+  # Verify AugmentedRoadView._update_drive_report forwards longitudinalPlan, radarState, liveParameters
+  captured = {}
+  view = augmented_road_view.AugmentedRoadView.__new__(augmented_road_view.AugmentedRoadView)
+  view.close = lambda: None
+  view._drive_report_store = DriveReportStore(base_dir=tmp_path)
+  view._drive_report_dialog = None
+  view._last_drive_report_car_frame = -1
+  view._drive_report_tracker = NS(
+    vehicle_name="GENESIS",
+    update=lambda *args, **kwargs: (captured.update(kwargs), None)[1],
+  )
+  sentinel_lp = NS(accels=[0.5])
+  sentinel_rs = NS(leadOne=NS(status=True))
+  sentinel_lparam = NS(angleOffsetDeg=0.3)
+
+  class FakeSM(dict):
+    def __init__(self):
+      super().__init__({
+        "carState": NS(gearShifter="drive", vEgo=10.0, aEgo=0.2),
+        "carControl": NS(enabled=True, latActive=True, longActive=True),
+        "selfdriveState": NS(enabled=True),
+        "controlsState": NS(curvature=0.0),
+        "longitudinalPlan": sentinel_lp,
+        "radarState": sentinel_rs,
+        "liveParameters": sentinel_lparam,
+      })
+      self.valid = {k: True for k in self}
+      self.updated = {"carState": True}
+      self.recv_frame = {"carState": 7}
+
+  monkeypatch.setattr(augmented_road_view, "ui_state", NS(started=True, sm=FakeSM(), CP=None))
+  view._update_drive_report()
+  assert captured["longitudinal_plan"] is sentinel_lp
+  assert captured["radar_state"] is sentinel_rs
+  assert captured["live_parameters"] is sentinel_lparam
+
+  # Verify DriveReportDialog renders 5 non-overlapping tabs and Tab 5 precision cards + empty fallback
+  dialog = DriveReportDialog(report, store=DriveReportStore(base_dir=tmp_path))
+  dialog._render(rl.Rectangle(0, 0, 2160, 1080))
+  assert len(dialog._tab_rects) == 5
+  tab5 = dialog._tab_rects[4]
+  assert tab5.y + tab5.height < dialog._btn_history.y
+
+  dialog._handle_mouse_release(MousePos(tab5.x + 10, tab5.y + 10))
+  assert dialog.page == 4
+  mock_raylib.labels.clear()
+  dialog._render(rl.Rectangle(0, 0, 2160, 1080))
+  texts_p5 = [t for _, t in mock_raylib.labels]
+  assert any("가감속 응답 · 정차 품질" in t for t in texts_p5)
+  assert any("선행차 추종 반응성" in t for t in texts_p5)
+  assert any("코너 조향 안정성" in t for t in texts_p5)
+  assert any("2단 정지 1회" in t for t in texts_p5)
+
+  # Empty state when control_precision is absent
+  dialog_empty = DriveReportDialog({"report_id": "old", "score": 80, "grade": "B"}, store=DriveReportStore(base_dir=tmp_path))
+  dialog_empty._page = 4
+  mock_raylib.labels.clear()
+  dialog_empty._render(rl.Rectangle(0, 0, 2160, 1080))
+  assert any("제어 정밀도 분석 데이터가 아직 없습니다." in t for _, t in mock_raylib.labels)
+
+
 

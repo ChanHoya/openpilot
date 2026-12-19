@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { AI_PROVIDERS, buildSystemPrompt, buildUserPrompt, callAiTuner, getActiveLanguage, loadAiConfig, saveAiConfig } from "../src/features/logs/autotuner/ai_client.js";
+import { AI_PROVIDERS, buildComprehensiveEvaluation, buildSystemPrompt, buildUserPrompt, callAiTuner, getActiveLanguage, loadAiConfig, saveAiConfig } from "../src/features/logs/autotuner/ai_client.js";
 import { getInitialLayoutMode } from "../src/features/logs/autotuner/controller.js";
 import { PRESET_ISSUES, renderAutoTunerHtml, renderPlaceholderHtml, renderResultsHtml, renderRollbackModalHtml } from "../src/features/logs/autotuner/view.js";
 
@@ -593,6 +593,41 @@ test("buildUserPrompt compacts large paramDescriptions and callAiTuner retries e
   } finally {
     globalThis.fetch = origFetch;
   }
+});
+
+test("controlPrecision propagates into buildUserPrompt and buildComprehensiveEvaluation", () => {
+  const cp = {
+    has_data: true,
+    longitudinal: { accel_track_err_rms: 0.52, decel_track_err_rms: 0.31, act_track_err_rms: 0.22, two_stage_stop_count: 2, departure_delay_avg_s: 0.5, departure_count: 3 },
+    lead_follow: { follow_time_s: 200, follow_ratio_pct: 55, v_rel_rms: 0.9, decel_reaction_avg_s: 0.82, decel_event_count: 4, accel_reaction_avg_s: 0.4, accel_event_count: 3 },
+    lateral: { lat_err_rms: 0.2, curve_lat_err_rms: 0.36, saturation_pct: 10.5, oscillation_count: 3, angle_offset_avg_deg: 0.4, active_time_s: 250 },
+  };
+  const telemetry = {
+    route: "000001a0--test",
+    segmentCount: 5,
+    stats: {},
+    episodes: [],
+    currentParams: { LongitudinalControlMode: "0" },
+    driveReportQuality: {
+      source: "matched_drive_report",
+      sampledSegments: 5,
+      totalSegments: 5,
+      reference: { score: 80, grade: "B", speed: { long_score: 78, lat_score: 79 } },
+      controlPrecision: cp,
+    },
+  };
+  const prompt = buildUserPrompt(telemetry, "Check precision", { lang: "en" });
+  assert.match(prompt, /"controlPrecision"/);
+  assert.match(prompt, /two_stage_stop_count/);
+
+  const ev = buildComprehensiveEvaluation(telemetry, { lang: "en" });
+  assert.equal(ev.driveQuality.controlPrecision.longitudinal.two_stage_stop_count, 2);
+  assert.ok(ev.longitudinalReview.improvements.some((s) => /Two-stage stop/i.test(s)));
+  assert.ok(ev.longitudinalReview.improvements.some((s) => /deceleration reaction/i.test(s)));
+  assert.ok(ev.longitudinalReview.improvements.some((s) => /tracking error/i.test(s)));
+  assert.ok(ev.lateralReview.improvements.some((s) => /lateral accel tracking error/i.test(s)));
+  assert.ok(ev.lateralReview.improvements.some((s) => /saturated/i.test(s)));
+  assert.ok(ev.lateralReview.improvements.some((s) => /oscillation/i.test(s)));
 });
 
 

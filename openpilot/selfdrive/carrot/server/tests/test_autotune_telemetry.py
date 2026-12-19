@@ -208,6 +208,12 @@ def test_find_matched_drive_report_and_comprehensive_analysis(tmp_path):
     "speed": {"avg_kph": 34.2, "max_kph": 82.0, "long_jerk_rms": 0.65, "long_score": 90, "lat_accel_peak": 1.6, "lat_accel_rms": 0.45, "lat_score": 91},
     "hard_brakes": {"threshold": -2.8, "total_count": 1, "auto_count": 1, "manual_count": 0, "auto_peak_decel": -3.0, "manual_peak_decel": 0.0},
     "deductions": [{"reason": "자동주행 급정거 1회", "points": -6}],
+    "control_precision": {
+      "has_data": True,
+      "longitudinal": {"accel_track_err_rms": 0.48, "decel_track_err_rms": 0.25, "act_track_err_rms": 0.2, "two_stage_stop_count": 1, "departure_delay_avg_s": 0.4, "departure_count": 2},
+      "lead_follow": {"follow_time_s": 120.0, "follow_ratio_pct": 50.0, "v_rel_rms": 0.7, "decel_reaction_avg_s": 0.75, "decel_event_count": 3, "accel_reaction_avg_s": 0.45, "accel_event_count": 2},
+      "lateral": {"lat_err_rms": 0.19, "curve_lat_err_rms": 0.34, "saturation_pct": 9.2, "oscillation_count": 2, "angle_offset_avg_deg": 0.3, "active_time_s": 200.0},
+    },
   })
 
   with patch.object(autotune, "route_time_bounds", return_value=(1797601210, 1797602550)):
@@ -302,6 +308,9 @@ def test_find_matched_drive_report_and_comprehensive_analysis(tmp_path):
   assert dq["source"] == "matched_drive_report"
   assert dq["reference"]["score"] == 84
   assert dq["modelHealth"]["model_label"] == "Scarab"
+  assert dq["controlPrecision"]["has_data"] is True
+  assert dq["controlPrecision"]["longitudinal"]["two_stage_stop_count"] == 1
+  assert dq["controlPrecision"]["lateral"]["oscillation_count"] == 2
 
   assert la["controlMode"] == "carrot"
   assert la["openRoadSurgeCount"] >= 2

@@ -627,6 +627,9 @@ class AugmentedRoadView(CameraView):
       car_control = sm["carControl"] if sm.valid.get("carControl", False) else None
       selfdrive_state = sm["selfdriveState"] if sm.valid.get("selfdriveState", False) else None
       controls_state = sm["controlsState"] if sm.valid.get("controlsState", False) else None
+      longitudinal_plan = sm["longitudinalPlan"] if sm.valid.get("longitudinalPlan", False) else None
+      radar_state = sm["radarState"] if sm.valid.get("radarState", False) else None
+      live_parameters = sm["liveParameters"] if sm.valid.get("liveParameters", False) else None
 
       report = self._drive_report_tracker.update(
         time.monotonic(),
@@ -635,6 +638,9 @@ class AugmentedRoadView(CameraView):
         selfdrive_state=selfdrive_state,
         controls_state=controls_state,
         wall_t=time.time(),
+        longitudinal_plan=longitudinal_plan,
+        radar_state=radar_state,
+        live_parameters=live_parameters,
       )
       if report is not None:
         self._save_drive_report(report, show_dialog=True)

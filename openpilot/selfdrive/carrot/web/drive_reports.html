@@ -734,28 +734,35 @@
               <span>1. 제어 비율</span>
               <span class="modal-tab-badge">비율·시간</span>
             </span>
-            <span class="modal-tab-sub">페이지 1 / 4</span>
+            <span class="modal-tab-sub">페이지 1 / 5</span>
           </button>
           <button class="modal-tab" type="button" role="tab" aria-selected="false" data-tab="1">
             <span class="modal-tab-top">
               <span>2. 속도·승차감</span>
               <span class="modal-tab-badge">품질점수</span>
             </span>
-            <span class="modal-tab-sub">페이지 2 / 4</span>
+            <span class="modal-tab-sub">페이지 2 / 5</span>
           </button>
           <button class="modal-tab" type="button" role="tab" aria-selected="false" data-tab="2">
             <span class="modal-tab-top">
               <span>3. 급정거·저장</span>
               <span class="modal-tab-badge">저장기록</span>
             </span>
-            <span class="modal-tab-sub">페이지 3 / 4</span>
+            <span class="modal-tab-sub">페이지 3 / 5</span>
           </button>
           <button class="modal-tab" type="button" role="tab" aria-selected="false" data-tab="3">
             <span class="modal-tab-top">
               <span>4. 모델 진단</span>
               <span class="modal-tab-badge">Scarab</span>
             </span>
-            <span class="modal-tab-sub">페이지 4 / 4</span>
+            <span class="modal-tab-sub">페이지 4 / 5</span>
+          </button>
+          <button class="modal-tab" type="button" role="tab" aria-selected="false" data-tab="4">
+            <span class="modal-tab-top">
+              <span>5. 제어 정밀도</span>
+              <span class="modal-tab-badge">제어</span>
+            </span>
+            <span class="modal-tab-sub">페이지 5 / 5</span>
           </button>
         </div>
       </aside>
@@ -813,6 +820,7 @@
       "2. 주행 속도 및 승차감 품질",
       "3. 급정거 분석 · 로컬 저장",
       "4. 주행 모델 자동 점검 (Scarab)",
+      "5. 제어 정밀도 분석 (종·추종·횡)",
     ];
 
     const SCORE_RING_CIRC = 2 * Math.PI * 42;
@@ -1234,9 +1242,59 @@
       return frag;
     }
 
+    function buildModalControlPrecisionPage(report) {
+      const frag = document.createDocumentFragment();
+      const cp = report?.control_precision;
+      if (!cp || typeof cp !== "object" || !cp.has_data) {
+        const emptyCard = el("section", "modal-panel");
+        emptyCard.append(
+          el("h3", "modal-panel-title", "제어 정밀도 분석 데이터가 아직 없습니다."),
+          el("div", "hint", "다음 주행부터 가감속 응답 · 선행차 추종 · 코너 조향 정밀도가 자동 기록됩니다."),
+        );
+        frag.appendChild(emptyCard);
+        return frag;
+      }
+
+      const lg = cp.longitudinal || {};
+      const lf = cp.lead_follow || {};
+      const lt = cp.lateral || {};
+
+      const cards = [
+        [
+          "modal-ctrl-card--auto",
+          "가감속 응답 · 정차 품질",
+          `2단 정지 ${Number(lg.two_stage_stop_count || 0)}회 · 출발 지연 ${Number(lg.departure_delay_avg_s || 0).toFixed(2)}s (${Number(lg.departure_count || 0)}회) · 액추에이터 오차 ${Number(lg.act_track_err_rms || 0).toFixed(2)} m/s²`,
+          `가속 ${Number(lg.accel_track_err_rms || 0).toFixed(2)} / 감속 ${Number(lg.decel_track_err_rms || 0).toFixed(2)} m/s²`,
+        ],
+        [
+          "modal-ctrl-card--gas",
+          "선행차 추종 반응성",
+          `상대속도 vRel RMS ${Number(lf.v_rel_rms || 0).toFixed(2)} m/s · 추종 비율 ${Number(lf.follow_ratio_pct || 0).toFixed(1)}%`,
+          `감속 ${Number(lf.decel_reaction_avg_s || 0).toFixed(2)}s (${Number(lf.decel_event_count || 0)}회) · 출발 ${Number(lf.accel_reaction_avg_s || 0).toFixed(2)}s (${Number(lf.accel_event_count || 0)}회)`,
+        ],
+        [
+          "modal-ctrl-card--steer",
+          "코너 조향 안정성",
+          `토크 포화 ${Number(lt.saturation_pct || 0).toFixed(1)}% · 코너 진동 ${Number(lt.oscillation_count || 0)}회 · 각도 오프셋 ${Number(lt.angle_offset_avg_deg || 0) >= 0 ? "+" : ""}${Number(lt.angle_offset_avg_deg || 0).toFixed(2)}°`,
+          `횡가속 오차 ${Number(lt.lat_err_rms || 0).toFixed(2)} (코너 ${Number(lt.curve_lat_err_rms || 0).toFixed(2)}) m/s²`,
+        ],
+      ];
+
+      for (const [cls, title, desc, val] of cards) {
+        const panel = el("section", "modal-panel");
+        const card = el("div", "modal-ctrl-card " + cls);
+        const meta = el("div");
+        meta.append(el("div", "modal-ctrl-name", title), el("div", "modal-ctrl-desc", desc));
+        card.append(meta, el("div", "modal-ctrl-val", val));
+        panel.appendChild(card);
+        frag.appendChild(panel);
+      }
+      return frag;
+    }
+
     function renderModalPage(page) {
       if (!activeModalReport) return;
-      const safePage = Math.max(0, Math.min(3, Number(page || 0)));
+      const safePage = Math.max(0, Math.min(4, Number(page || 0)));
       activeModalPage = safePage;
 
       modalPageTitleEl.textContent = PAGE_TITLES[safePage];
@@ -1256,8 +1314,10 @@
         modalBodyEl.appendChild(buildModalSpeedPage(activeModalReport));
       } else if (safePage === 2) {
         modalBodyEl.appendChild(buildModalHardBrakePage(activeModalReport));
-      } else {
+      } else if (safePage === 3) {
         modalBodyEl.appendChild(buildModalModelHealthPage(activeModalReport));
+      } else {
+        modalBodyEl.appendChild(buildModalControlPrecisionPage(activeModalReport));
       }
       modalBodyEl.scrollTop = 0;
     }

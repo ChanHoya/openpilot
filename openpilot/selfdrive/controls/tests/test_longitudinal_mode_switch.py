@@ -406,3 +406,40 @@ def test_web_api_probes_cereal_when_broker_excludes_carstate(monkeypatch):
       assert state["mode"] == 0
 
   asyncio.run(_run())
+
+
+def test_probe_live_cereal_switch_context_handles_frame_zero_and_no_controls_enabled(monkeypatch):
+  import openpilot.cereal.messaging as messaging
+  from openpilot.selfdrive.carrot.server.features import params as params_feature
+
+  requested = []
+
+  class FakeSubMaster:
+    def __init__(self, services):
+      requested.append(list(services))
+      assert "controlsState" not in services
+      self.frame = -1
+      self.seen = {s: False for s in services}
+      self.updated = {s: False for s in services}
+      self.recv_frame = {s: -1 for s in services}
+      self._data = {
+        "carState": NS(gearShifter="park", vEgo=0.0),
+        "selfdriveState": NS(enabled=False),
+        "deviceState": NS(started=False),
+      }
+
+    def update(self, timeout=50):
+      self.frame += 1
+      # First frame has recv_frame == 0 (valid message on frame 0!)
+      for s in ("carState", "selfdriveState"):
+        self.seen[s] = True
+        self.updated[s] = True
+        self.recv_frame[s] = self.frame
+
+    def __getitem__(self, s):
+      return self._data[s]
+
+  monkeypatch.setattr(messaging, "SubMaster", FakeSubMaster)
+  result = params_feature._probe_live_cereal_switch_context()
+  assert requested == [["carState", "selfdriveState", "deviceState"]]
+  assert result == (False, False, "park", 0.0)

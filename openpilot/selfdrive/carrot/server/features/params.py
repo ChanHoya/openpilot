@@ -100,7 +100,7 @@ async def _refresh_longitudinal_broker(request: web.Request) -> None:
     pass
 
 
-def _probe_live_cereal_switch_context(timeout_s: float = 0.35) -> tuple[bool, bool, str, float] | None:
+def _probe_live_cereal_switch_context(timeout_s: float = 0.50) -> tuple[bool, bool, str, float] | None:
   """Short-lived cereal SubMaster probe when RealtimeBroker excludes carState."""
   try:
     import openpilot.cereal.messaging as messaging
@@ -108,20 +108,22 @@ def _probe_live_cereal_switch_context(timeout_s: float = 0.35) -> tuple[bool, bo
     return None
 
   try:
-    sm = messaging.SubMaster(["carState", "selfdriveState", "controlsState", "deviceState"])
-    deadline = time.monotonic() + max(0.05, float(timeout_s))
+    sm = messaging.SubMaster(["carState", "selfdriveState", "deviceState"])
+    start_t = time.monotonic()
+    deadline = start_t + max(0.05, float(timeout_s))
     while time.monotonic() < deadline:
       sm.update(50)
-      seen_car = bool(sm.updated.get("carState") or sm.recv_frame.get("carState", 0) > 0)
-      if seen_car:
+      seen = getattr(sm, "seen", {})
+      updated = getattr(sm, "updated", {})
+      has_car = bool(seen.get("carState", False) or updated.get("carState", False))
+      has_sd = bool(seen.get("selfdriveState", False) or updated.get("selfdriveState", False))
+      if has_car and (has_sd or (time.monotonic() - start_t) >= 0.15):
         break
 
-    started_msg = bool(sm.recv_frame.get("deviceState", 0) > 0 and sm["deviceState"].started)
-    engaged = bool(
-      (sm.recv_frame.get("selfdriveState", 0) > 0 and sm["selfdriveState"].enabled)
-      or (sm.recv_frame.get("controlsState", 0) > 0 and sm["controlsState"].enabled)
-    )
-    if sm.recv_frame.get("carState", 0) > 0:
+    seen = getattr(sm, "seen", {})
+    started_msg = bool(seen.get("deviceState", False) and sm["deviceState"].started)
+    engaged = bool(seen.get("selfdriveState", False) and sm["selfdriveState"].enabled)
+    if seen.get("carState", False):
       cs = sm["carState"]
       gear = normalize_gear(cs.gearShifter)
       v_ego = float(cs.vEgo)

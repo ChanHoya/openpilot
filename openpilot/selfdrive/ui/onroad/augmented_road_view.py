@@ -17,9 +17,19 @@ from openpilot.selfdrive.ui.onroad.view_3d_button import View3dButton, VIEW_MODE
 from openpilot.selfdrive.ui.onroad.view_vr_scene import draw_vr_background
 from openpilot.selfdrive.carrot.drive_report import DriveReportStore, DriveReportTracker, normalize_gear_shifter
 from openpilot.selfdrive.carrot.model_health import ModelHealthStore, ModelHealthTracker
+from openpilot.selfdrive.controls.lib.longitudinal_mode import (
+  LONGITUDINAL_MODE_CARROT,
+  LONGITUDINAL_MODE_PARAM,
+  LONGITUDINAL_MODE_STOCK_10,
+  can_switch_longitudinal_mode,
+  read_longitudinal_mode,
+)
 from openpilot.selfdrive.ui.onroad.drive_report_dialog import DriveReportDialog, DriveReportMiniHud
-from openpilot.system.ui.lib.application import gui_app
+from openpilot.system.ui.lib.application import FontWeight, gui_app
+from openpilot.system.ui.lib.multilang import tr
 from openpilot.system.ui.lib.text_draw import draw_text_ui_style
+from openpilot.system.ui.lib.text_measure import measure_text_cached
+from openpilot.system.ui.widgets.confirm_dialog import alert_dialog
 from openpilot.common.transformations.camera import DEVICE_CAMERAS, DeviceCameraConfig, view_frame_from_device_frame
 from openpilot.common.transformations.orientation import rot_from_euler
 
@@ -92,6 +102,9 @@ class AugmentedRoadView(CameraView):
     self._model_health_tracker = ModelHealthTracker(store=self._model_health_store)
     self._last_model_health_frame: int = -1
     self._last_model_health_save_t: float = 0.0
+    self._long_mode_button_rect = rl.Rectangle(0, 0, 0, 0)
+    self._long_mode_switching_until: float = 0.0
+    self._long_mode_alert_open: bool = False
     if hasattr(ui_state, "add_offroad_transition_callback"):
       ui_state.add_offroad_transition_callback(self._on_drive_report_offroad)
 
@@ -222,6 +235,9 @@ class AugmentedRoadView(CameraView):
     timing.finish()
 
   def _handle_mouse_press(self, mouse_pos):
+    mode_rect = getattr(self, "_long_mode_button_rect", None)
+    if mode_rect is not None and mode_rect.width > 0 and rl.check_collision_point_rec(mouse_pos, mode_rect):
+      return
     mini_hud = getattr(self, "_drive_report_mini_hud", None)
     mini_rect = getattr(mini_hud, "rect", None) if mini_hud is not None else None
     if mini_rect is not None and mini_rect.width > 0 and rl.check_collision_point_rec(mouse_pos, mini_rect):
@@ -406,6 +422,128 @@ class AugmentedRoadView(CameraView):
     long_tag = "OP1.0" if long_mode == 1 else "Carrot"
     return f"{model_name} · {long_tag}"
 
+  def _get_top_center_longitudinal_mode(self) -> int:
+    rt: dict = {}
+    tracker = getattr(self, "_model_health_tracker", None)
+    if tracker is not None:
+      try:
+        rt = tracker._load_runtime_cached(time.monotonic()) or {}
+      except Exception:
+        rt = {}
+    if "longitudinal_mode" in rt and rt.get("longitudinal_mode") is not None:
+      try:
+        return LONGITUDINAL_MODE_STOCK_10 if int(rt["longitudinal_mode"]) == LONGITUDINAL_MODE_STOCK_10 else LONGITUDINAL_MODE_CARROT
+      except (TypeError, ValueError):
+        pass
+    return read_longitudinal_mode(getattr(ui_state, "params", None))
+
+  def _draw_top_center_mode_button(
+    self,
+    x: float,
+    y: float,
+    w: float,
+    model_badge: str,
+    raw_top: str,
+    font_size: float,
+  ) -> None:
+    if not model_badge:
+      self._long_mode_button_rect = rl.Rectangle(0, 0, 0, 0)
+      if raw_top:
+        draw_text_ui_style(raw_top, x + w / 2.0, y + 2.0, font_size, rl.WHITE,
+                           align="center_top", y_offset=0.0)
+      return
+
+    long_mode = self._get_top_center_longitudinal_mode()
+    switching = time.monotonic() < float(getattr(self, "_long_mode_switching_until", 0.0) or 0.0)
+    if switching:
+      base_name = model_badge.split(" · ")[0]
+      label = f"{base_name} · 전환 중..."
+      fill = rl.Color(35, 42, 58, 235)
+      border = rl.Color(120, 180, 255, 240)
+    elif long_mode == LONGITUDINAL_MODE_STOCK_10:
+      label = model_badge
+      fill = rl.Color(18, 52, 42, 232)
+      border = rl.Color(52, 211, 153, 240)
+    else:
+      label = model_badge
+      fill = rl.Color(24, 34, 48, 232)
+      border = rl.Color(245, 166, 35, 235)
+
+    try:
+      text_w = float(measure_text_cached(gui_app.font(FontWeight.BOLD), label, font_size).x)
+    except Exception:
+      text_w = len(label) * font_size * 0.56
+
+    pad_x = 24.0
+    pill_h = 46.0
+    pill_w = max(220.0, text_w + pad_x * 2.0)
+    pill_x = x + (w - pill_w) / 2.0
+    pill_y = y + 2.0
+    pill_rect = rl.Rectangle(pill_x, pill_y, pill_w, pill_h)
+    self._long_mode_button_rect = rl.Rectangle(pill_x - 16.0, pill_y - 4.0, pill_w + 32.0, pill_h + 24.0)
+
+    rl.draw_rectangle_rounded(pill_rect, 0.45, 8, fill)
+    rl.draw_rectangle_rounded_lines_ex(pill_rect, 0.45, 8, 2.0, border)
+    draw_text_ui_style(
+      label,
+      pill_x + pill_w / 2.0,
+      pill_y + (pill_h - font_size) / 2.0 - 1.0,
+      font_size,
+      rl.WHITE,
+      align="center_top",
+      y_offset=0.0,
+    )
+    if raw_top:
+      draw_text_ui_style(
+        raw_top,
+        x + w / 2.0,
+        pill_y + pill_h + 4.0,
+        font_size * 0.85,
+        rl.WHITE,
+        align="center_top",
+        y_offset=0.0,
+      )
+
+  def _handle_longitudinal_mode_button_click(self) -> None:
+    sm = getattr(ui_state, "sm", None)
+    started = bool(getattr(ui_state, "started", False))
+    engaged = bool(getattr(ui_state, "engaged", False))
+    car_valid = sm is not None and bool(sm.valid.get("carState", False))
+    if started and not car_valid:
+      allowed, reason = False, "차량 상태를 확인 중입니다. 기어 P(주차) 완전 정차 후 다시 시도해 주세요."
+    else:
+      gear = getattr(sm["carState"], "gearShifter", "unknown") if car_valid else "unknown"
+      v_ego = float(getattr(sm["carState"], "vEgo", float("nan"))) if car_valid else 0.0
+      allowed, reason = can_switch_longitudinal_mode(
+        started=started,
+        engaged=engaged,
+        gear=gear,
+        v_ego=v_ego,
+      )
+
+    if not allowed:
+      if not getattr(self, "_long_mode_alert_open", False):
+        dlg = alert_dialog(
+          reason or "안전을 위해 기어 P(주차) 완전 정차 상태에서 실행해 주세요.",
+          button_text=tr("확인"),
+        )
+        dlg._callback = lambda _res: setattr(self, "_long_mode_alert_open", False)
+        self._long_mode_alert_open = True
+        gui_app.push_widget(dlg)
+      return
+
+    if time.monotonic() < float(getattr(self, "_long_mode_switching_until", 0.0) or 0.0):
+      return
+    params = getattr(ui_state, "params", None)
+    if params is None:
+      return
+    current_mode = read_longitudinal_mode(params)
+    next_mode = LONGITUDINAL_MODE_CARROT if current_mode == LONGITUDINAL_MODE_STOCK_10 else LONGITUDINAL_MODE_STOCK_10
+    params.put_int(LONGITUDINAL_MODE_PARAM, next_mode)
+    self._long_mode_switching_until = time.monotonic() + 3.0
+    if started:
+      params.put_bool("OnroadCycleRequested", True)
+
   def _update_drive_report(self) -> None:
     try:
       if not ui_state.started:
@@ -465,6 +603,10 @@ class AugmentedRoadView(CameraView):
     super().close()
 
   def _handle_mouse_release(self, mouse_pos):
+    mode_rect = getattr(self, "_long_mode_button_rect", None)
+    if mode_rect is not None and mode_rect.width > 0 and rl.check_collision_point_rec(mouse_pos, mode_rect):
+      self._handle_longitudinal_mode_button_click()
+      return
     mini_hud = getattr(self, "_drive_report_mini_hud", None)
     mini_rect = getattr(mini_hud, "rect", None) if mini_hud is not None else None
     if mini_rect is not None and mini_rect.width > 0 and rl.check_collision_point_rec(mouse_pos, mini_rect):
@@ -809,7 +951,6 @@ class AugmentedRoadView(CameraView):
 
     raw_top = str(car_state.logCarrot).strip()
     model_badge = self._get_top_center_model_label()
-    top = f"{model_badge} | {raw_top}" if (model_badge and raw_top) else (model_badge or raw_top)
     top_left = ""
     top_right = ""
     bottom = ""
@@ -858,8 +999,7 @@ class AugmentedRoadView(CameraView):
     # text positions
     top_text_y = y + line_margin
     bottom_text_y = bottom_y + bottom_h - font_size - 2
-    draw_text_ui_style(top, x + w / 2.0, top_text_y, font_size, rl.WHITE,
-                       align="center_top", y_offset=0.0)
+    self._draw_top_center_mode_button(x, y, w, model_badge, raw_top, font_size)
     draw_text_ui_style(top_left, x + text_margin, top_text_y, font_size, rl.WHITE,
                        align="left_top", y_offset=0.0)
     draw_text_ui_style(top_right, x + w - text_margin, top_text_y, font_size, rl.WHITE,

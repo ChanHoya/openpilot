@@ -179,3 +179,126 @@ flock() { exit 73; }
       assert "installing from local wheel" not in result.stdout
     else:
       assert result.stdout.index("pyserial installed.") < result.stdout.index("UPDATER_IMPORT_OK")
+
+
+def test_bootstrap_runtime_dependencies_single_python_and_cache(tmp_path):
+  source = (Path(BASEDIR) / "launch_chffrplus.sh").read_text(encoding="utf-8")
+  bootstrap = source[source.index("function bootstrap_runtime_dependencies {"):source.index("function show_agnos_update_failure {")]
+  bootstrap = bootstrap.replace("/AGNOS", "./mock_agnos").replace("/TICI", "./mock_tici").replace("/VERSION", "./mock_version")
+
+  (tmp_path / "mock_agnos").touch()
+  (tmp_path / "mock_tici").touch()
+  version_file = tmp_path / "mock_version"
+  version_file.write_text("20.8-carrot-bt1\n", encoding="utf-8")
+
+  project = tmp_path / "project"
+  pydeps = project / "pydeps"
+  pydeps.mkdir(parents=True)
+  (project / ".gitattributes").touch()
+
+  for mod in (
+    "serial", "msgpack", "aiohttp", "aiortc", "av", "pylibsrtp", "psutil",
+    "crcmod", "jsonrpc", "qrcode", "raylib", "brotli", "usb", "eigen",
+    "libjpeg", "json11", "catch2", "shapely",
+  ):
+    (pydeps / f"{mod}.py").write_text("", encoding="utf-8")
+
+  cv2_path = pydeps / "cv2.py"
+  cv2_path.write_text(
+    "import types\n__version__ = '4.13.0'\ndnn = types.SimpleNamespace(readNetFromONNX=lambda *a: None)\n",
+    encoding="utf-8",
+  )
+
+  acados_dir = pydeps / "acados"
+  acados_dir.mkdir()
+  (acados_dir / "__init__.py").write_text("", encoding="utf-8")
+  (acados_dir / "acados_template.py").write_text("class AcadosOcpSolver: pass\n", encoding="utf-8")
+  (pydeps / "casadi.py").write_text("class SX: pass\n", encoding="utf-8")
+
+  dist_info = pydeps / "comma_deps_raylib-6.0.0.1.post103.dist-info"
+  dist_info.mkdir()
+  (dist_info / "METADATA").write_text(
+    "Metadata-Version: 2.1\nName: comma-deps-raylib\nVersion: 6.0.0.1.post103\n",
+    encoding="utf-8",
+  )
+
+  script = tmp_path / "run_bootstrap.sh"
+  script.write_text(
+    'DIR="$BOOTSTRAP_ROOT"\n'
+    'PYDEPS="$DIR/pydeps"\n'
+    'python3() { "$BOOTSTRAP_PYTHON" "$@"; }\n'
+    'ensure_python_package() { echo "FALLBACK_CALLED:$*"; return 91; }\n'
+    + bootstrap
+    + "\nbootstrap_runtime_dependencies\n",
+    encoding="utf-8",
+  )
+
+  venv = tmp_path / "venv"
+  subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True, capture_output=True, timeout=60)
+  python = venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+
+  base_env = {
+    **os.environ,
+    "BOOTSTRAP_PYTHON": python.as_posix(),
+    "BOOTSTRAP_ROOT": project.as_posix(),
+    "PYTHONPATH": str(pydeps),
+    "PYTHONNOUSERSITE": "1",
+  }
+  base_env.pop("CARROT_SKIP_DEP_CACHE", None)
+
+  stamp_file = pydeps / ".bootstrap_ok"
+
+  def run(extra_env=None):
+    env = {**base_env, **(extra_env or {})}
+    return subprocess.run([_bash(), script.name], cwd=tmp_path, env=env, text=True, capture_output=True, timeout=30)
+
+  # Run 1 (cold): executes single-Python check and writes .bootstrap_ok
+  r1 = run()
+  assert r1.returncode == 0, r1.stdout + r1.stderr
+  assert "Runtime Python dependencies already installed." in r1.stdout
+  assert "FALLBACK_CALLED" not in r1.stdout
+  assert stamp_file.is_file()
+
+  # Run 2 (warm cache hit)
+  r2 = run()
+  assert r2.returncode == 0, r2.stdout + r2.stderr
+  assert "Runtime Python dependencies already verified (cached)." in r2.stdout
+  assert "FALLBACK_CALLED" not in r2.stdout
+
+  # Run 3 (CARROT_SKIP_DEP_CACHE=1): bypasses cache and re-runs single-Python check
+  r3 = run({"CARROT_SKIP_DEP_CACHE": "1"})
+  assert r3.returncode == 0, r3.stdout + r3.stderr
+  assert "Runtime Python dependencies already installed." in r3.stdout
+  assert "verified (cached)" not in r3.stdout
+
+  # Run 4 (AGNOS /VERSION changed): invalidates cache and re-verifies
+  version_file.write_text("21.0\n", encoding="utf-8")
+  r4 = run()
+  assert r4.returncode == 0, r4.stdout + r4.stderr
+  assert "Runtime Python dependencies already installed." in r4.stdout
+  assert "verified (cached)" not in r4.stdout
+  assert stamp_file.is_file()
+
+  # Run 5 (missing module): invalidates cache, removes .bootstrap_ok, falls back to ensure_python_package
+  version_file.write_text("20.8-carrot-bt1\n", encoding="utf-8")
+  shapely_path = pydeps / "shapely.py"
+  shapely_path.unlink()
+  r5 = run()
+  assert r5.returncode == 1, r5.stdout + r5.stderr
+  assert "FALLBACK_CALLED" in r5.stdout
+  assert not stamp_file.exists()
+
+  # Run 6 (broken version): restores shapely, breaks cv2.__version__, falls back cleanly
+  shapely_path.write_text("", encoding="utf-8")
+  r_warm = run()
+  assert r_warm.returncode == 0, r_warm.stdout + r_warm.stderr
+  assert stamp_file.is_file()
+
+  cv2_path.write_text(
+    "import types\n__version__ = '4.12.0'\ndnn = types.SimpleNamespace(readNetFromONNX=lambda *a: None)\n",
+    encoding="utf-8",
+  )
+  r6 = run()
+  assert r6.returncode == 1, r6.stdout + r6.stderr
+  assert "FALLBACK_CALLED" in r6.stdout
+  assert not stamp_file.exists()

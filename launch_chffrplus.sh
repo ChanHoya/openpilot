@@ -113,6 +113,131 @@ function ensure_python_package {
 }
 
 function bootstrap_runtime_dependencies {
+  local has_agnos=0 has_tici=0 has_gitattributes=0 agnos_ver=""
+  [ -f /AGNOS ] && has_agnos=1
+  [ -f /TICI ] && has_tici=1
+  [ -f /VERSION ] && agnos_ver="$(< /VERSION)"
+  [ -f "$DIR/.gitattributes" ] && has_gitattributes=1
+
+  if python3 - "$has_agnos" "$has_tici" "$agnos_ver" "$has_gitattributes" "$PYDEPS" << 'PY'
+import hashlib, json, os, sys
+
+has_agnos, has_tici, agnos_ver, has_gitattributes, pydeps_dir = sys.argv[1:6]
+skip_cache = os.environ.get("CARROT_SKIP_DEP_CACHE") == "1"
+stamp_path = os.path.join(pydeps_dir, ".bootstrap_ok")
+
+checks = [
+  "import serial",
+  "import msgpack",
+  "import aiohttp",
+  "import aiortc; import av; import pylibsrtp",
+  "import psutil",
+  "import crcmod",
+  "import jsonrpc",
+  "import qrcode",
+]
+if has_agnos == "1" and agnos_ver == "20.8-carrot-bt1":
+  checks.append("import importlib.metadata as md; assert md.version('comma-deps-raylib') == '6.0.0.1.post103'; import raylib")
+checks.extend([
+  "import brotli",
+  "import usb",
+  "import cv2; assert cv2.__version__ == '4.13.0'; assert hasattr(cv2.dnn, 'readNetFromONNX')",
+])
+if has_tici == "1" or has_agnos == "1":
+  checks.extend(["import eigen", "import libjpeg"])
+checks.extend([
+  "import acados; from acados.acados_template import AcadosOcpSolver; from casadi import SX",
+  "import json11",
+])
+if has_gitattributes == "1":
+  checks.append("import catch2")
+checks.append("import shapely")
+
+def compute_fingerprint():
+  if not os.path.isdir(pydeps_dir):
+    return None
+  entries = []
+  try:
+    for e in os.scandir(pydeps_dir):
+      if e.name == "__pycache__" or e.name == ".bootstrap_ok" or e.name.startswith(".bootstrap_ok."):
+        continue
+      st = e.stat(follow_symlinks=False)
+      entries.append(f"{e.name}:{st.st_mtime_ns}:{st.st_size}")
+  except OSError:
+    return None
+  entries.sort()
+
+  site_mtimes = []
+  seen_sites = set()
+  for p in sys.path:
+    if not p:
+      continue
+    rp = os.path.realpath(p)
+    if rp in seen_sites or os.path.basename(rp) not in ("site-packages", "dist-packages"):
+      continue
+    seen_sites.add(rp)
+    try:
+      site_mtimes.append([rp, os.stat(rp).st_mtime_ns])
+    except OSError:
+      pass
+  site_mtimes.sort()
+
+  payload = {
+    "schema": 1,
+    "python_exe": os.path.realpath(sys.executable),
+    "python_ver": sys.version,
+    "sys_path": [os.path.realpath(p) for p in sys.path if p],
+    "has_agnos": has_agnos,
+    "has_tici": has_tici,
+    "agnos_ver": agnos_ver,
+    "has_gitattributes": has_gitattributes,
+    "checks": checks,
+    "pydeps_entries": entries,
+    "site_mtimes": site_mtimes,
+  }
+  return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()
+
+fp = compute_fingerprint()
+if not skip_cache and fp is not None and os.path.isfile(stamp_path):
+  try:
+    with open(stamp_path, "r", encoding="utf-8") as f:
+      if f.read().strip() == fp:
+        print("Runtime Python dependencies already verified (cached).")
+        raise SystemExit(0)
+  except OSError:
+    pass
+
+try:
+  if os.path.exists(stamp_path):
+    os.unlink(stamp_path)
+except OSError:
+  pass
+
+try:
+  for code in checks:
+    exec(code, {})
+except Exception:
+  raise SystemExit(1)
+
+fp_after = compute_fingerprint()
+if fp_after is not None:
+  tmp_path = f"{stamp_path}.{os.getpid()}.tmp"
+  try:
+    with open(tmp_path, "w", encoding="utf-8") as f:
+      f.write(fp_after + "\n")
+    os.replace(tmp_path, stamp_path)
+  except OSError:
+    try:
+      os.unlink(tmp_path)
+    except OSError:
+      pass
+
+print("Runtime Python dependencies already installed.")
+PY
+  then
+    return 0
+  fi
+
   if ! ensure_python_package serial pyserial 1 || \
      ! ensure_python_package msgpack msgpack 1 || \
      ! ensure_python_package aiohttp aiohttp 1 1 || \

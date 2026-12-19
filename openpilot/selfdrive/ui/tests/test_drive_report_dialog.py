@@ -713,4 +713,94 @@ def test_top_center_mode_button_switches_only_in_park_and_shows_popup_otherwise(
   assert state["cycle_requested"] is True
 
 
+def test_top_center_mode_button_draws_equal_size_comma_and_carrot_logos(mock_raylib, monkeypatch, tmp_path):
+  from openpilot.selfdrive.ui.onroad import augmented_road_view
+  from openpilot.selfdrive.carrot.model_health import ModelHealthStore, ModelHealthTracker, write_model_runtime_info
+
+  loaded_paths = []
+  texture_draws = []
+  rounded_draws = []
+
+  class FakeTex:
+    def __init__(self, path, width, height):
+      self.path = path
+      self.width = width
+      self.height = height
+
+  def fake_texture(path):
+    loaded_paths.append(path)
+    if "comma_icon" in path:
+      return FakeTex(path, 71, 128)
+    return FakeTex(path, 96, 96)
+
+  monkeypatch.setattr(
+    augmented_road_view.rl,
+    "draw_texture_pro",
+    lambda tex, src, dst, origin, rot, tint: texture_draws.append((tex.path, src, dst, tint)),
+    raising=False,
+  )
+  orig_rounded = augmented_road_view.rl.draw_rectangle_rounded
+  monkeypatch.setattr(
+    augmented_road_view.rl,
+    "draw_rectangle_rounded",
+    lambda rect, roundness, segs, color: (rounded_draws.append((rect, roundness, color)), orig_rounded(rect, roundness, segs, color)),
+  )
+
+  fake_ui = NS(started=True, engaged=False, params=NS(get_int=lambda _k: 0), sm=None)
+  fake_gui = NS(
+    push_widget=lambda _w: None,
+    pop_widget=lambda: None,
+    font=lambda _w: None,
+    texture=fake_texture,
+  )
+  monkeypatch.setattr(augmented_road_view, "ui_state", fake_ui)
+  monkeypatch.setattr(augmented_road_view, "gui_app", fake_gui)
+  monkeypatch.setattr(augmented_road_view, "measure_text_cached", lambda font, text, size: rl.Vector2(len(str(text)) * 12, size))
+  monkeypatch.setattr(augmented_road_view, "draw_text_ui_style", lambda *args, **kwargs: None)
+
+  view = augmented_road_view.AugmentedRoadView.__new__(augmented_road_view.AugmentedRoadView)
+  view.close = lambda: None
+  view._model_health_tracker = ModelHealthTracker(store=ModelHealthStore(base_dir=tmp_path))
+  view._long_mode_button_rect = rl.Rectangle(0, 0, 0, 0)
+  view._long_mode_switching_until = 0.0
+  view._long_mode_alert_open = False
+  view._long_mode_logo_textures = {}
+
+  # Carrot mode (0)
+  write_model_runtime_info({"model_name": "Scarab", "backend": "QCOM", "longitudinal_mode": 0}, base_dir=tmp_path)
+  badge0 = view._get_top_center_model_label()
+  view._draw_top_center_mode_button(30.0, 30.0, 2100.0, badge0, "", 30.0)
+  carrot_medallion = rounded_draws[-1][0]
+  carrot_tex_path, _, carrot_dst, _ = texture_draws[-1]
+  assert carrot_tex_path == "icons/carrot_web.png"
+  assert carrot_medallion.width == pytest.approx(68.0)
+  assert carrot_medallion.height == pytest.approx(68.0)
+  assert carrot_dst.width == pytest.approx(46.0)
+  assert carrot_dst.height == pytest.approx(46.0)
+  # Medallion center falls inside clickable _long_mode_button_rect
+  hit_rect = view._long_mode_button_rect
+  assert rl.check_collision_point_rec(
+    MousePos(carrot_medallion.x + carrot_medallion.width / 2.0, carrot_medallion.y + carrot_medallion.height / 2.0),
+    hit_rect,
+  )
+
+  # OP 1.0 mode (1)
+  write_model_runtime_info({"model_name": "Scarab", "backend": "QCOM", "longitudinal_mode": 1}, base_dir=tmp_path)
+  view._model_health_tracker = ModelHealthTracker(store=ModelHealthStore(base_dir=tmp_path))
+  badge1 = view._get_top_center_model_label()
+  view._draw_top_center_mode_button(30.0, 30.0, 2100.0, badge1, "", 30.0)
+  comma_medallion = rounded_draws[-1][0]
+  comma_tex_path, _, comma_dst, _ = texture_draws[-1]
+  assert comma_tex_path == "icons_mici/settings/comma_icon.png"
+  # Identical medallion size and exact same position as Carrot mode
+  assert comma_medallion.x == pytest.approx(carrot_medallion.x)
+  assert comma_medallion.y == pytest.approx(carrot_medallion.y)
+  assert comma_medallion.width == pytest.approx(carrot_medallion.width)
+  assert comma_medallion.height == pytest.approx(carrot_medallion.height)
+  # Aspect ratio of comma_icon.png (71x128) preserved inside medallion
+  assert (comma_dst.width / comma_dst.height) == pytest.approx(71.0 / 128.0, rel=1e-3)
+  assert comma_dst.height == pytest.approx(44.0)
+  assert loaded_paths == ["icons/carrot_web.png", "icons_mici/settings/comma_icon.png"]
+
+
 

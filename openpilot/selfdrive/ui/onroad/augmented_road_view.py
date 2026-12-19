@@ -105,6 +105,7 @@ class AugmentedRoadView(CameraView):
     self._long_mode_button_rect = rl.Rectangle(0, 0, 0, 0)
     self._long_mode_switching_until: float = 0.0
     self._long_mode_alert_open: bool = False
+    self._long_mode_logo_textures: dict[int, object] = {}
     if hasattr(ui_state, "add_offroad_transition_callback"):
       ui_state.add_offroad_transition_callback(self._on_drive_report_offroad)
 
@@ -437,6 +438,29 @@ class AugmentedRoadView(CameraView):
         pass
     return read_longitudinal_mode(getattr(ui_state, "params", None))
 
+  def _get_longitudinal_mode_logo_texture(self, long_mode: int):
+    cache = getattr(self, "_long_mode_logo_textures", None)
+    if cache is None:
+      cache = {}
+      self._long_mode_logo_textures = cache
+    key = LONGITUDINAL_MODE_STOCK_10 if int(long_mode) == LONGITUDINAL_MODE_STOCK_10 else LONGITUDINAL_MODE_CARROT
+    if key in cache:
+      return cache[key]
+    tex_fn = getattr(gui_app, "texture", None)
+    if not callable(tex_fn):
+      return None
+    rel_path = (
+      "icons_mici/settings/comma_icon.png"
+      if key == LONGITUDINAL_MODE_STOCK_10
+      else "icons/carrot_web.png"
+    )
+    try:
+      tex = tex_fn(rel_path)
+    except Exception:
+      tex = None
+    cache[key] = tex
+    return tex
+
   def _draw_top_center_mode_button(
     self,
     x: float,
@@ -480,7 +504,6 @@ class AugmentedRoadView(CameraView):
     pill_x = x + (w - pill_w) / 2.0
     pill_y = y + 2.0
     pill_rect = rl.Rectangle(pill_x, pill_y, pill_w, pill_h)
-    self._long_mode_button_rect = rl.Rectangle(pill_x - 16.0, pill_y - 4.0, pill_w + 32.0, pill_h + 24.0)
 
     rl.draw_rectangle_rounded(pill_rect, 0.45, 8, fill)
     rl.draw_rectangle_rounded_lines_ex(pill_rect, 0.45, 8, 2.0, border)
@@ -493,11 +516,50 @@ class AugmentedRoadView(CameraView):
       align="center_top",
       y_offset=0.0,
     )
+
+    logo_d = 68.0
+    logo_x = x + (w - logo_d) / 2.0
+    logo_y = pill_y + pill_h + 10.0
+    logo_rect = rl.Rectangle(logo_x, logo_y, logo_d, logo_d)
+    rl.draw_rectangle_rounded(logo_rect, 1.0, 16, fill)
+    rl.draw_rectangle_rounded_lines_ex(logo_rect, 1.0, 16, 2.5, border)
+
+    tex = self._get_longitudinal_mode_logo_texture(long_mode)
+    if tex is not None and getattr(tex, "width", 0) > 0 and getattr(tex, "height", 0) > 0:
+      fit_h = 44.0 if long_mode == LONGITUDINAL_MODE_STOCK_10 else 46.0
+      draw_w = min(logo_d - 18.0, fit_h * float(tex.width) / float(tex.height))
+      draw_h = draw_w * float(tex.height) / float(tex.width)
+      if switching:
+        tint = rl.Color(170, 210, 255, 190)
+      elif long_mode == LONGITUDINAL_MODE_STOCK_10:
+        tint = rl.Color(235, 255, 248, 255)
+      else:
+        tint = rl.Color(255, 176, 46, 255)
+      rl.draw_texture_pro(
+        tex,
+        rl.Rectangle(0.0, 0.0, float(tex.width), float(tex.height)),
+        rl.Rectangle(
+          logo_x + (logo_d - draw_w) / 2.0,
+          logo_y + (logo_d - draw_h) / 2.0,
+          draw_w,
+          draw_h,
+        ),
+        rl.Vector2(0.0, 0.0),
+        0.0,
+        tint,
+      )
+
+    self._long_mode_button_rect = rl.Rectangle(
+      pill_x - 16.0,
+      pill_y - 4.0,
+      pill_w + 32.0,
+      (logo_y + logo_d) - pill_y + 14.0,
+    )
     if raw_top:
       draw_text_ui_style(
         raw_top,
         x + w / 2.0,
-        pill_y + pill_h + 4.0,
+        logo_y + logo_d + 6.0,
         font_size * 0.85,
         rl.WHITE,
         align="center_top",

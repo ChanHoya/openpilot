@@ -584,15 +584,14 @@ def test_plot_layout_top_center_model_label_and_dynamic_tab4_title(tmp_path, moc
   from openpilot.selfdrive.carrot.model_health import ModelHealthStore, ModelHealthTracker, write_model_runtime_info
   from openpilot.selfdrive.ui.onroad.hud_renderer import PlotRenderer
 
-  # 1) PlotRenderer places plot in right-center/lower, clear of top-left car name, right buttons, and mini-HUD
+  # 1) PlotRenderer places plot centered at top-center, clear of logo medallion above and lead car below
   plot = PlotRenderer()
   rect = rl.Rectangle(30, 30, 2100, 1020)
   x_base, y_base, plot_dx, plot_h = plot.compute_plot_layout(rect)
   plot_w = plot_dx * plot.PLOT_MAX
-  assert x_base >= 1050.0
-  assert x_base + plot_w <= 1830.0
-  assert y_base >= 440.0
-  assert y_base + plot_h <= 740.0
+  assert abs((x_base + plot_w / 2.0) - (rect.x + rect.width / 2.0)) < 1.0
+  assert y_base >= 230.0
+  assert y_base + plot_h <= 450.0
 
   # 2) Top-center label reflects Scarab/OP1.0 and CD210/Carrot from cached runtime
   view = augmented_road_view.AugmentedRoadView.__new__(augmented_road_view.AugmentedRoadView)
@@ -773,10 +772,10 @@ def test_top_center_mode_button_draws_equal_size_comma_and_carrot_logos(mock_ray
   carrot_medallion = rounded_draws[-1][0]
   carrot_tex_path, _, carrot_dst, _ = texture_draws[-1]
   assert carrot_tex_path == "icons/carrot_web.png"
-  assert carrot_medallion.width == pytest.approx(68.0)
-  assert carrot_medallion.height == pytest.approx(68.0)
-  assert carrot_dst.width == pytest.approx(46.0)
-  assert carrot_dst.height == pytest.approx(46.0)
+  assert carrot_medallion.width == pytest.approx(112.0)
+  assert carrot_medallion.height == pytest.approx(112.0)
+  assert carrot_dst.width == pytest.approx(76.0)
+  assert carrot_dst.height == pytest.approx(76.0)
   # Medallion center falls inside clickable _long_mode_button_rect
   hit_rect = view._long_mode_button_rect
   assert rl.check_collision_point_rec(
@@ -799,7 +798,7 @@ def test_top_center_mode_button_draws_equal_size_comma_and_carrot_logos(mock_ray
   assert comma_medallion.height == pytest.approx(carrot_medallion.height)
   # Aspect ratio of comma_icon.png (71x128) preserved inside medallion
   assert (comma_dst.width / comma_dst.height) == pytest.approx(71.0 / 128.0, rel=1e-3)
-  assert comma_dst.height == pytest.approx(44.0)
+  assert comma_dst.height == pytest.approx(72.0)
   assert loaded_paths == ["icons/carrot_web.png", "icons_mici/settings/comma_icon.png"]
 
 

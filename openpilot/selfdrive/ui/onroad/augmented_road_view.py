@@ -517,17 +517,17 @@ class AugmentedRoadView(CameraView):
       y_offset=0.0,
     )
 
-    logo_d = 68.0
+    logo_d = 112.0
     logo_x = x + (w - logo_d) / 2.0
     logo_y = pill_y + pill_h + 10.0
     logo_rect = rl.Rectangle(logo_x, logo_y, logo_d, logo_d)
-    rl.draw_rectangle_rounded(logo_rect, 1.0, 16, fill)
-    rl.draw_rectangle_rounded_lines_ex(logo_rect, 1.0, 16, 2.5, border)
+    rl.draw_rectangle_rounded(logo_rect, 1.0, 20, fill)
+    rl.draw_rectangle_rounded_lines_ex(logo_rect, 1.0, 20, 3.0, border)
 
     tex = self._get_longitudinal_mode_logo_texture(long_mode)
     if tex is not None and getattr(tex, "width", 0) > 0 and getattr(tex, "height", 0) > 0:
-      fit_h = 44.0 if long_mode == LONGITUDINAL_MODE_STOCK_10 else 46.0
-      draw_w = min(logo_d - 18.0, fit_h * float(tex.width) / float(tex.height))
+      fit_h = 72.0 if long_mode == LONGITUDINAL_MODE_STOCK_10 else 76.0
+      draw_w = min(logo_d - 20.0, fit_h * float(tex.width) / float(tex.height))
       draw_h = draw_w * float(tex.height) / float(tex.width)
       if switching:
         tint = rl.Color(170, 210, 255, 190)

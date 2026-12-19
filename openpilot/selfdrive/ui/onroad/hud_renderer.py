@@ -1823,13 +1823,12 @@ class PlotRenderer:
     self._title = ''
 
   def compute_plot_layout(self, rect: rl.Rectangle) -> tuple[float, float, float, float]:
-    """Place debug plot in the right-center/lower area clear of header text and right-edge widgets."""
-    plot_w = min(640.0, max(320.0, float(rect.width) * 0.32))
+    """Place debug plot in the top-center area directly below the mode button and logo medallion."""
+    plot_w = min(640.0, max(320.0, float(rect.width) * 0.30))
     plot_dx = plot_w / float(self.PLOT_MAX)
-    plot_h = min(220.0, max(140.0, float(rect.height) * 0.22))
-    right_reserve = 330.0
-    x_base = float(rect.x) + max(float(rect.width) * 0.45, float(rect.width) - right_reserve - plot_w)
-    y_base = float(rect.y) + float(rect.height) * 0.45
+    plot_h = min(180.0, max(120.0, float(rect.height) * 0.175))
+    x_base = float(rect.x) + (float(rect.width) - plot_w) * 0.5
+    y_base = float(rect.y) + 216.0
     return x_base, y_base, plot_dx, plot_h
 
   def _clear(self):

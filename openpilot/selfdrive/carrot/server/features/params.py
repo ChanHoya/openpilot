@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+import time
 
 from aiohttp import web
 
@@ -8,6 +9,7 @@ from ..config import PARAMS_BACKUP_PATH
 from openpilot.selfdrive.controls.lib.longitudinal_mode import (
   LONGITUDINAL_MODE_PARAM,
   can_switch_longitudinal_mode,
+  normalize_gear,
 )
 from ..services.param_changes import (
   append_param_change,
@@ -98,6 +100,39 @@ async def _refresh_longitudinal_broker(request: web.Request) -> None:
     pass
 
 
+def _probe_live_cereal_switch_context(timeout_s: float = 0.35) -> tuple[bool, bool, str, float] | None:
+  """Short-lived cereal SubMaster probe when RealtimeBroker excludes carState."""
+  try:
+    import openpilot.cereal.messaging as messaging
+  except Exception:
+    return None
+
+  try:
+    sm = messaging.SubMaster(["carState", "selfdriveState", "controlsState", "deviceState"])
+    deadline = time.monotonic() + max(0.05, float(timeout_s))
+    while time.monotonic() < deadline:
+      sm.update(50)
+      seen_car = bool(sm.updated.get("carState") or sm.recv_frame.get("carState", 0) > 0)
+      if seen_car:
+        break
+
+    started_msg = bool(sm.recv_frame.get("deviceState", 0) > 0 and sm["deviceState"].started)
+    engaged = bool(
+      (sm.recv_frame.get("selfdriveState", 0) > 0 and sm["selfdriveState"].enabled)
+      or (sm.recv_frame.get("controlsState", 0) > 0 and sm["controlsState"].enabled)
+    )
+    if sm.recv_frame.get("carState", 0) > 0:
+      cs = sm["carState"]
+      gear = normalize_gear(cs.gearShifter)
+      v_ego = float(cs.vEgo)
+    else:
+      gear = "unknown"
+      v_ego = float("nan")
+    return started_msg, engaged, gear, v_ego
+  except Exception:
+    return None
+
+
 def _live_longitudinal_switch_context(request: web.Request) -> tuple[bool, bool, str, float]:
   """Read (started, engaged, gearShifter, vEgo) from the live runtime broker snapshot."""
   broker = request.app.get("realtime_broker")
@@ -127,6 +162,27 @@ def _live_longitudinal_switch_context(request: web.Request) -> tuple[bool, bool,
   return started, engaged, gear, v_ego
 
 
+async def _resolve_longitudinal_switch_context(request: web.Request) -> tuple[bool, bool, str, float]:
+  """Resolve (started, engaged, gearShifter, vEgo), probing cereal if broker omits carState."""
+  await _refresh_longitudinal_broker(request)
+  broker = request.app.get("realtime_broker")
+  snapshot = broker.last_snapshot if broker is not None and isinstance(broker.last_snapshot, dict) else {}
+  services = snapshot.get("services") if isinstance(snapshot, dict) else {}
+
+  if isinstance(services, dict) and isinstance(services.get("carState"), dict):
+    return _live_longitudinal_switch_context(request)
+
+  started_onroad, broker_engaged, _, _ = _live_longitudinal_switch_context(request)
+  if not started_onroad:
+    return False, broker_engaged, "unknown", 0.0
+
+  probed = await asyncio.to_thread(_probe_live_cereal_switch_context)
+  if probed is None:
+    return True, broker_engaged, "unknown", float("nan")
+  probed_started, probed_engaged, probed_gear, probed_v_ego = probed
+  return bool(started_onroad or probed_started), bool(broker_engaged or probed_engaged), probed_gear, probed_v_ego
+
+
 async def api_param_set(request: web.Request) -> web.Response:
   try:
     body = await request.json()
@@ -144,8 +200,7 @@ async def api_param_set(request: web.Request) -> web.Response:
 
   started_onroad = False
   if name == LONGITUDINAL_MODE_PARAM:
-    await _refresh_longitudinal_broker(request)
-    started_onroad, engaged, gear, v_ego = _live_longitudinal_switch_context(request)
+    started_onroad, engaged, gear, v_ego = await _resolve_longitudinal_switch_context(request)
     allowed, reason = can_switch_longitudinal_mode(
       started=started_onroad,
       engaged=engaged,

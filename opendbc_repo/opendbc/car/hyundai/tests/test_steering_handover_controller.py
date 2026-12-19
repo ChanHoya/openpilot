@@ -312,3 +312,54 @@ def test_active_turn_override_yields_deeply_and_holds_against_snapback(monkeypat
     output, _ = step(controller, cs, cc)
   assert output.torqueOutputCan == pytest.approx(250.0)
 
+
+def test_corner_reaction_torque_without_press_preserves_holding_authority(monkeypatch):
+  controller, cs, cc, _ = setup_controller(monkeypatch)
+  controller.lkas_max_torque = 250
+  cs.out.steeringPressed = False
+  cs.out.leftBlinker = False
+  cs.out.rightBlinker = False
+  for i in range(60):
+    # Realistic 18f_13 corner reaction torque oscillation below/near STEER_THRESHOLD (250) without steeringPressed
+    cs.out.steeringTorque = -180 - (i % 10) * 9  # -180..-261
+    output, _ = step(controller, cs, cc)
+    assert output.torqueOutputCan >= 140.0
+
+
+def test_non_pressed_moderate_torque_breaks_override_latch_deadlock(monkeypatch):
+  controller, cs, cc, _ = setup_controller(monkeypatch)
+  controller.lkas_max_torque = 250
+  cs.out.steeringPressed = True
+  cs.out.steeringTorque = 300
+  for _ in range(25):
+    step(controller, cs, cc)
+  assert controller.lkas_max_torque <= controller.params.ANGLE_MIN_TORQUE + 1.0
+
+  # Release press while column torque lingers at 0.70 ratio (175 / 250, like 190_26)
+  cs.out.steeringPressed = False
+  cs.out.steeringTorque = 175
+  for _ in range(50):
+    output, _ = step(controller, cs, cc)
+  # Anti-snapback hold preserved for the first 0.5 s
+  assert output.torqueOutputCan <= 40.0
+
+  # After bounded 1.0 s unlatch + recovery, authority climbs past deadlock (>120)
+  for _ in range(200):
+    output, _ = step(controller, cs, cc)
+  assert output.torqueOutputCan > 120.0
+
+
+def test_brief_non_blinker_reaction_spike_does_not_slam_deep_yield_to_zero(monkeypatch):
+  controller, cs, cc, _ = setup_controller(monkeypatch)
+  controller.lkas_max_torque = 250
+  cs.out.leftBlinker = False
+  cs.out.rightBlinker = False
+  cc.actuators.steeringAngleDeg = 20.0
+  cs.out.steeringAngleDeg = 15.0  # 5 deg angle error (>3.0)
+  cs.out.steeringPressed = True
+  cs.out.steeringTorque = -320  # 1.28x threshold (<1.55)
+  for _ in range(5):  # 0.05 s brief spike (<0.10 s)
+    step(controller, cs, cc)
+  assert controller.override_deep_yield_cap >= controller.params.ANGLE_MIN_TORQUE
+
+

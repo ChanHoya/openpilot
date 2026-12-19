@@ -29,6 +29,7 @@ class SteeringHandover:
     self.cap = 0.0
     self.qualify = 0.0
     self.release = 0.0
+    self.soft_release = 0.0
     self.strong = 0.0
     self.armed_at = None
     self.release_qualify = 0.0
@@ -88,6 +89,8 @@ class SteeringHandover:
     yielding = effort_change <= 0.05
     low = not pressed and raw <= 0.6 and magnitude <= 0.6
     self.release = self.release + dt if low else 0.0
+    moderate = not pressed and raw < 0.80 and magnitude < 0.80
+    self.soft_release = self.soft_release + dt if moderate else 0.0
 
     # Early, limited capture uses force decline only. Steering error sets the
     # subsequent recovery rate, never permission to start recovering.
@@ -178,7 +181,7 @@ class SteeringHandover:
         self.state = "blocked"
     elif self.state == "blocked":
       self.cap = approach(self.cap, minimum, 2000.0 * dt)
-      if self.release >= 0.2 and self.cap == minimum:
+      if (self.release >= 0.2 or (self.soft_release >= 1.2 and baseline > minimum)) and self.cap == minimum:
         self.state = "returning"
     elif self.state == "returning":
       if pressed or (raw > 0.8 and magnitude > 0.8 and self.effort > 0.72):

@@ -317,3 +317,92 @@ def test_web_api_refreshes_stale_broker_and_uses_is_onroad_fallback(monkeypatch)
       assert state["cycle_requested"] is False
 
   asyncio.run(_run())
+
+
+def test_web_api_probes_cereal_when_broker_excludes_carstate(monkeypatch):
+  from openpilot.selfdrive.carrot.server.features import params as params_feature
+
+  async def _run():
+    state = {
+      "mode": 0,
+      "cycle_requested": False,
+      "is_onroad": True,
+      "probe_calls": 0,
+      "probe_result": (False, False, "drive", 5.0),
+    }
+
+    production_snapshot = {
+      "services": {
+        "selfdriveState": {"enabled": False},
+        "navRoute": {"count": 0},
+      }
+    }
+
+    class FakeParams:
+      def get_bool(self, key):
+        return state["is_onroad"] if key == "IsOnroad" else False
+
+      def put_bool(self, key, val):
+        if key == "OnroadCycleRequested":
+          state["cycle_requested"] = bool(val)
+
+    def fake_probe(timeout_s=0.35):
+      state["probe_calls"] += 1
+      return state["probe_result"]
+
+    monkeypatch.setattr(params_feature, "HAS_PARAMS", True)
+    monkeypatch.setattr(params_feature, "Params", FakeParams)
+    monkeypatch.setattr(params_feature, "_probe_live_cereal_switch_context", fake_probe)
+    monkeypatch.setattr(params_feature, "get_settings_cached", lambda: ({}, {}, {LONGITUDINAL_MODE_PARAM: {"min": 0, "max": 1, "default": 0}}, []))
+    monkeypatch.setattr(params_feature, "get_param_values", lambda names, defaults: {LONGITUDINAL_MODE_PARAM: state["mode"]})
+    monkeypatch.setattr(params_feature, "set_param_value", lambda n, v, p=None: state.__setitem__("mode", int(v)))
+    monkeypatch.setattr(params_feature, "append_param_change", lambda *a, **k: None)
+
+    app = web.Application()
+    with warnings.catch_warnings():
+      if hasattr(web, "NotAppKeyWarning"):
+        warnings.simplefilter("ignore", web.NotAppKeyWarning)
+      app["realtime_broker"] = NS(last_snapshot=production_snapshot, snapshot_age_ms=lambda: 0)
+    app.router.add_post("/api/param_set", params_feature.api_param_set)
+
+    async with TestClient(TestServer(app)) as client:
+      # 1) Onroad + driving in D -> 409 blocked
+      resp = await client.post("/api/param_set", json={"name": LONGITUDINAL_MODE_PARAM, "value": 1})
+      assert resp.status == 409
+      assert state["probe_calls"] == 1
+      assert state["mode"] == 0
+      assert state["cycle_requested"] is False
+
+      # 2) Onroad + engaged in Park -> 409 blocked with disengage message
+      state["probe_result"] = (False, True, "park", 0.0)
+      resp = await client.post("/api/param_set", json={"name": LONGITUDINAL_MODE_PARAM, "value": 1})
+      assert resp.status == 409
+      body = await resp.json()
+      assert "해제" in body["error"]
+      assert state["probe_calls"] == 2
+      assert state["mode"] == 0
+
+      # 3) Onroad + parked & disengaged -> 200 OK & triggers soft reset
+      state["probe_result"] = (False, False, "park", 0.0)
+      resp = await client.post("/api/param_set", json={"name": LONGITUDINAL_MODE_PARAM, "value": 1})
+      assert resp.status == 200
+      body = await resp.json()
+      assert body["ok"] is True
+      assert body["soft_reset_triggered"] is True
+      assert state["probe_calls"] == 3
+      assert state["mode"] == 1
+      assert state["cycle_requested"] is True
+
+      # 4) Offroad (IsOnroad=False) -> 200 OK immediately without probing cereal
+      state["is_onroad"] = False
+      state["cycle_requested"] = False
+      state["probe_result"] = (False, False, "drive", 10.0)
+      resp = await client.post("/api/param_set", json={"name": LONGITUDINAL_MODE_PARAM, "value": 0})
+      assert resp.status == 200
+      body = await resp.json()
+      assert body["ok"] is True
+      assert body["soft_reset_triggered"] is False
+      assert state["probe_calls"] == 3
+      assert state["mode"] == 0
+
+  asyncio.run(_run())

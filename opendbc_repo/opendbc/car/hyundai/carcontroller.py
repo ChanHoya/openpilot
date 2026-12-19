@@ -33,13 +33,16 @@ MAX_ANGLE_FRAMES = 89
 MAX_ANGLE_CONSECUTIVE_FRAMES = 2
 DRIVER_TORQUE_FILTER_TAU = 0.12
 PRE_OVERRIDE_PREDICTION_TIME = 0.15
-PRE_OVERRIDE_START_RATIO = 0.90
-PRE_OVERRIDE_FULL_RATIO = 1.05
-PRE_OVERRIDE_RAW_MIN_RATIO = 0.70
-PRE_OVERRIDE_FILTERED_MIN_RATIO = 0.65
+PRE_OVERRIDE_START_RATIO = 0.95
+PRE_OVERRIDE_FULL_RATIO = 1.10
+PRE_OVERRIDE_RAW_MIN_RATIO = 0.82
+PRE_OVERRIDE_FILTERED_MIN_RATIO = 0.75
 PRE_OVERRIDE_MIN_RATE_RATIO = 0.50
-PRE_OVERRIDE_CONFIRM_FRAMES = 2
-PRE_OVERRIDE_MAX_TORQUE_DELTA = -10.0
+PRE_OVERRIDE_CONFIRM_FRAMES = 4
+PRE_OVERRIDE_MAX_TORQUE_DELTA = -4.0
+PRE_OVERRIDE_MIN_TORQUE = 140.0
+OVERRIDE_UNLATCH_MAX_FRAMES = int(1.0 / DT_CTRL)
+DEEP_YIELD_NO_BLINKER_MIN_FRAMES = 10
 # Deep yield during active manual turns/lane changes so steeringPressed overrides
 # feel light without weakening non-pressed lane-keeping or delaying recovery.
 DRIVER_YIELD_OVERRIDE_MIN = 5.0
@@ -262,6 +265,7 @@ class CarController(CarControllerBase):
     self.steering_pressed_frames = 0
     self.override_latched = False
     self.override_release_frames = 0
+    self.override_soft_release_frames = 0
     self.driver_torque_filtered = 0.0
     self.driver_torque_filtered_prev = 0.0
     self.pre_override_frames = 0
@@ -512,19 +516,28 @@ class CarController(CarControllerBase):
       # Start yielding immediately when driver override is confirmed.
       self.override_latched = True
       self.override_release_frames = 0
+      self.override_soft_release_frames = 0
       torque_delta = -20.0
-    elif pre_override_yield > 0.0:
-      # Start handing off gently before steeringPressed flips to avoid a sharp torque drop.
-      torque_delta = PRE_OVERRIDE_MAX_TORQUE_DELTA * pre_override_yield
+    elif pre_override_yield > 0.0 and self.lkas_max_torque > PRE_OVERRIDE_MIN_TORQUE:
+      # Start handing off gently before steeringPressed flips without collapsing curve holding torque.
+      torque_delta = max(
+        PRE_OVERRIDE_MAX_TORQUE_DELTA * pre_override_yield,
+        PRE_OVERRIDE_MIN_TORQUE - self.lkas_max_torque,
+      )
     elif self.lkas_max_torque >= self.angle_max_torque:
       # Once fully recovered, hold full authority until the next driver override.
       torque_delta = 0.0
     elif self.override_latched:
-      # Hold reduced authority until driver torque stays below 60% for 0.2 seconds.
+      # Hold reduced authority until driver torque stays below 60% for 0.2 s, or bounded sub-threshold for 1.0 s.
       self.override_release_frames = self.override_release_frames + 1 if torque_ratio < 0.6 else 0
-      if self.override_release_frames >= int(0.2 / DT_CTRL):
+      self.override_soft_release_frames = (
+        self.override_soft_release_frames + 1 if (torque_ratio < 0.82 and raw_torque_ratio < 0.90) else 0
+      )
+      if (self.override_release_frames >= int(0.2 / DT_CTRL) or
+          self.override_soft_release_frames >= OVERRIDE_UNLATCH_MAX_FRAMES):
         self.override_latched = False
         self.override_release_frames = 0
+        self.override_soft_release_frames = 0
         recovery_allowed = True
       else:
         torque_delta = 0.0
@@ -548,8 +561,11 @@ class CarController(CarControllerBase):
       )))
       base_rate_up = (self.angle_max_torque - self.params.ANGLE_MIN_TORQUE) * DT_CTRL / recovery_time
 
-      # During recovery, taper the rate to zero. Only steeringPressed can reduce authority.
-      torque_delta = base_rate_up * float(np.interp(torque_ratio, [0.6, 0.8], [1.0, 0.0]))
+      # During recovery, taper the rate down under residual torque without freezing below threshold.
+      torque_delta = (
+        base_rate_up * float(np.interp(torque_ratio, [0.6, 0.85], [1.0, 0.20]))
+        if raw_torque_ratio < 0.90 else 0.0
+      )
     self.lkas_max_torque = clip_float(self.lkas_max_torque + torque_delta, self.params.ANGLE_MIN_TORQUE, angle_torque_cap)
 
     if not CS.out.steeringPressed and self.recovering_from_override and self.lkas_max_torque >= self.angle_max_torque:
@@ -569,6 +585,7 @@ class CarController(CarControllerBase):
       self.repeated_override_count = 0
       self.override_latched = False
       self.override_release_frames = 0
+      self.override_soft_release_frames = 0
       self.driver_torque_filtered = 0.0
       self.driver_torque_filtered_prev = 0.0
       self.pre_override_frames = 0
@@ -606,9 +623,12 @@ class CarController(CarControllerBase):
         active_turn_override = bool(
           CS.out.steeringPressed and (
             blinker_active or
-            abs(actuators.steeringAngleDeg - CS.out.steeringAngleDeg) > DRIVER_YIELD_ACTIVE_ERR_DEG or
-            abs(apply_angle - CS.out.steeringAngleDeg) > DRIVER_YIELD_ACTIVE_ERR_DEG or
-            raw_torque_ratio >= 1.40
+            raw_torque_ratio >= 1.55 or
+            (self.steering_pressed_frames >= DEEP_YIELD_NO_BLINKER_MIN_FRAMES and (
+              abs(actuators.steeringAngleDeg - CS.out.steeringAngleDeg) > DRIVER_YIELD_ACTIVE_ERR_DEG or
+              abs(apply_angle - CS.out.steeringAngleDeg) > DRIVER_YIELD_ACTIVE_ERR_DEG or
+              raw_torque_ratio >= 1.40
+            ))
           )
         )
         if active_turn_override:

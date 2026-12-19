@@ -295,7 +295,7 @@ def test_bootstrap_runtime_dependencies_single_python_and_cache(tmp_path):
   assert stamp_file.is_file()
 
   cv2_path.write_text(
-    "import types\n__version__ = '4.12.0'\ndnn = types.SimpleNamespace(readNetFromONNX=lambda *a: None)\n",
+    "import types\n__version__ = '4.12.0-invalid'\ndnn = types.SimpleNamespace(readNetFromONNX=lambda *a: None)\n",
     encoding="utf-8",
   )
   r6 = run()

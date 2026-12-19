@@ -1,6 +1,7 @@
 """Execute the production MPC update with a recording solver on Windows too."""
 
 import ast
+import math
 from pathlib import Path
 from types import SimpleNamespace as NS
 
@@ -23,9 +24,11 @@ def run_update(*, confidence=0., mode="acc", reset=False, enabled=True, second_d
   methods = [node for node in mpc.body if isinstance(node, ast.FunctionDef)
              and node.name in ("update", "update_predicted_danger_margin", "process_lead", "extrapolate_lead", "set_weights")]
   helpers = [node for node in tree.body if isinstance(node, ast.FunctionDef)
-             and node.name in ("get_stopped_equivalence_factor", "get_safe_obstacle_distance", "desired_follow_distance", "get_a_change_cost")]
+             and node.name in ("get_stopped_equivalence_factor", "get_safe_obstacle_distance",
+                               "desired_follow_distance", "get_a_change_cost",
+                               "get_lead_gap_max_extra_tf", "get_brake_release_cost_factors")]
   times = np.array([10.*(i/12)**2 for i in range(13)])
-  namespace = {"np": np, "log": NS(LongitudinalPersonality=NS(standard=1)),
+  namespace = {"np": np, "math": math, "log": NS(LongitudinalPersonality=NS(standard=1)),
                    "COMFORT_BRAKE": 2.5, "STOP_DISTANCE": 6., "ACCEL_MIN": -3.5, "N": 12,
                    "T_IDXS": times, "T_DIFFS": np.diff(times, prepend=0.),
                    "FCW_IDXS": times<5., "PRED_DANGER_IDXS": (times>.2)&(times<3.),

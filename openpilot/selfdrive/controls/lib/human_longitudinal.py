@@ -45,7 +45,8 @@ def _curve_entry_thresholds(curve_inner_bias: float, curve_speed_factor: float) 
   factor = float(np.clip(curve_speed_factor, 0.5, 2.5)) if math.isfinite(curve_speed_factor) else 1.2
   bias = float(np.clip(curve_inner_bias, 0.0, 100.0)) if math.isfinite(curve_inner_bias) else 10.0
   bias_boost = float(np.interp(bias, [0.0, 10.0, 20.0], [0.0, 1.0, 1.25]))
-  lat_start = float(np.clip((1.42 - 0.14 * bias_boost) / factor, 0.85, 1.48))
+  base_lat = float(np.interp(factor, [0.65, 0.85, 1.00, 1.20, 1.60], [2.49, 2.10, 1.62, 1.21, 0.95]))
+  lat_start = float(np.clip(base_lat - 0.14 * bias_boost, 0.85, 2.35))
   mild_cap = float(np.interp(bias, [0.0, 10.0, 25.0], [0.38, 0.45, 0.52]))
   high_cap = float(np.interp(bias, [0.0, 10.0, 25.0], [0.85, 1.00, 1.15]))
   firm_cap = float(np.interp(bias, [0.0, 10.0, 25.0], [1.35, 1.55, 1.70]))

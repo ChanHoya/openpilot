@@ -178,12 +178,23 @@ def test_stock_accel_boost_and_curve_speed():
   assert get_accel_boost(log.LongitudinalPersonality.moreRelaxed) == (0.0, 0.0)
 
   cs = CurveSpeed(dt=0.05)
-  mv2_curve = _fake_model_v2(v_x=25.0, yaw_rate=0.14)  # 3.5 m/s^2 >= 2.8
+  mv2_curve = _fake_model_v2(v_x=25.0, yaw_rate=0.14)  # 3.5 m/s^2 >= 1.95
   off1 = cs.update(mv2_curve, roll=0.0)
-  assert off1 == pytest.approx(-0.025)
+  assert -0.050 <= off1 <= -0.035
   mv2_straight = _fake_model_v2(v_x=25.0, yaw_rate=0.0)
   off2 = cs.update(mv2_straight, roll=0.0)
-  assert off2 == pytest.approx(0.0)
+  assert off1 < off2 <= 0.0
+  off3 = cs.update(mv2_straight, roll=0.0)
+  assert off3 == pytest.approx(0.0)
+
+  # Curve exit ramp holds AccelBoost at 0 right after curve_offset releases, then ramps smoothly back up
+  boost.reset()
+  boost.update(sm_std, 0.2, curve_offset=-0.20, camera_bump_capped=False)
+  post_exit_imm = boost.update(sm_std, 0.2, curve_offset=0.0, camera_bump_capped=False)
+  assert post_exit_imm < boosted
+  for _ in range(40):
+    post_exit_settled = boost.update(sm_std, 0.2, curve_offset=0.0, camera_bump_capped=False)
+  assert post_exit_settled > post_exit_imm
 
 
 def test_stock_longitudinal_planner_hybrid_camera_bump_cap_and_publish():
@@ -335,3 +346,123 @@ def test_stock_mpc_scc11_vision_recovery_and_far_phantom_guard():
   scc_close_mild = NS(status=True, radar=True, yRel=0.0, dRel=25.0, vLead=10.0, aLeadK=-0.5, aLeadTau=1.5, modelProb=0.0)
   assert mpc.process_lead(ml_clear, scc_close, e2e_accel=0.02)[2, 1] < mpc.process_lead(ml_clear, scc_close_mild, e2e_accel=0.02)[2, 1]
   assert mpc.process_lead(ml_clear, scc_phantom, e2e_accel=-0.5)[2, 1] < mild_xv[2, 1]
+
+
+def test_stock_curve_speed_progressive_roll_and_apex_release():
+  cs = CurveSpeed(dt=0.05)
+  # Below 1.95 m/s^2 -> zero offset
+  mild = _fake_model_v2(v_x=20.0, yaw_rate=0.08)  # 1.6 m/s^2
+  assert cs.update(mild, roll=0.0) == pytest.approx(0.0)
+
+  # Moderate 2.45 m/s^2 -> converges to ~ -0.45 m/s^2
+  mod = _fake_model_v2(v_x=20.0, yaw_rate=0.1225)
+  for _ in range(30):
+    off_mod = cs.update(mod, roll=0.0)
+  assert -0.50 <= off_mod <= -0.40
+
+  # Severe 3.30 m/s^2 -> stronger than moderate, up to ~ -1.12 m/s^2
+  sev = _fake_model_v2(v_x=20.0, yaw_rate=0.165)
+  for _ in range(40):
+    off_sev = cs.update(sev, roll=0.0)
+  assert off_sev < -0.95
+
+  # Banked roll reduces effective lateral acceleration
+  cs_flat = CurveSpeed(dt=0.05)
+  cs_bank = CurveSpeed(dt=0.05)
+  for _ in range(30):
+    a_flat = cs_flat.update(mod, roll=0.0)
+    a_bank = cs_bank.update(mod, roll=0.06)
+  assert a_bank > a_flat
+
+  # Apex unwinding releases target below constant-entry value
+  cs_entry = CurveSpeed(dt=0.05)
+  cs_exit = CurveSpeed(dt=0.05)
+  apex_curve = _fake_model_v2(v_x=20.0, yaw_rate=0.115)  # 2.3 m/s^2 ahead, k=0.00575
+  for _ in range(25):
+    e_val = cs_entry.update(apex_curve, roll=0.0, v_ego=20.0, current_curvature=0.0055)
+    x_val = cs_exit.update(apex_curve, roll=0.0, v_ego=20.0, current_curvature=0.0110)
+  assert x_val > e_val
+
+
+def test_camera_bump_cruise_accel_soft_onset_and_large_overspeed():
+  from openpilot.selfdrive.controls.lib.stock_longitudinal_planner import get_camera_bump_cruise_accel
+
+  # Small/moderate overspeed (3.0 m/s = 10.8 km/h): ramps gently at t=0.0..1.0s instead of snapping to -1.20
+  a_prev = 0.0
+  seq = []
+  for i in range(30):
+    a_prev = get_camera_bump_cruise_accel(27.0, 30.0, a_prev, a_prev, 0.05, 1.20, i * 0.05)
+    seq.append(a_prev)
+  assert seq[0] > -0.05
+  assert seq[5] > -0.25   # at 0.3s, still gentle coast (old code hit -1.20!)
+  assert seq[19] < -0.45  # by 1.0s, smoothly building firm decel
+  assert seq[-1] <= -0.85
+  assert seq[-1] < seq[19] < seq[5] < seq[0]
+
+  # Large overspeed (8.0 m/s = 28.8 km/h): urgency overrides soft onset so decel builds faster and hits -1.20
+  a_urg = 0.0
+  urg_seq = []
+  for i in range(35):
+    a_urg = get_camera_bump_cruise_accel(22.0, 30.0, a_urg, a_urg, 0.05, 1.20, i * 0.05)
+    urg_seq.append(a_urg)
+  assert urg_seq[19] < seq[19]
+  assert urg_seq[-1] <= -1.15
+
+
+def test_stock_comfort_shaper_creep_scurve_limo_stop_and_emergency():
+  from openpilot.selfdrive.controls.lib.stock_comfort_shaper import StockComfortShaper
+
+  sh = StockComfortShaper(dt=0.05)
+  # 1) Low-speed traffic creep gap-opening surge (10 km/h, lead 10m): capped smoothly instead of 1.98 m/s^2
+  outs = []
+  for _ in range(35):
+    r = sh.shape(a_raw=1.95, v_ego=10.0 / 3.6, lead_status=True, d_rel=10.0, v_rel=2.0, v_lead=17.0 / 3.6, a_lead=1.0)
+    outs.append(r.a_target)
+  assert outs[0] < 0.05
+  assert max(outs) <= 1.22
+  # S-curve onset bend: early step smaller than mid-ramp step
+  assert (outs[1] - outs[0]) <= (outs[20] - outs[19]) + 1e-4 or outs[20] >= max(outs) - 1e-4
+
+  # 2) Post-curve exit softening caps upward jerk
+  sh.reset(0.0)
+  sh.shape(a_raw=-0.50, v_ego=18.0, curve_offset=-0.50)
+  r_exit = sh.shape(a_raw=1.35, v_ego=18.0, curve_offset=0.0)
+  assert r_exit.a_target < 0.0  # slew-limited from -0.50 toward 1.35
+  sh.reset(0.0)
+  sh.curve_exit_timer = 1.6
+  r_exit2 = sh.shape(a_raw=1.35, v_ego=18.0, curve_offset=0.0)
+  assert r_exit2.a_target <= 0.65 * 0.05 + 1e-4
+
+  # 3) Final-stop limousine flare softens braking near stop with room remaining
+  sh.reset(-0.80)
+  r_limo = sh.shape(a_raw=-0.90, v_ego=1.5, pitch=0.0, lead_status=True, d_rel=7.5, v_rel=-0.5, v_lead=1.0, a_lead=0.0)
+  assert r_limo.stop_flared is True
+  assert r_limo.a_target > -0.90
+
+  # 4) Emergency braking & FCW bypass immediately
+  sh.reset(0.50)
+  r_emerg = sh.shape(a_raw=-2.60, v_ego=15.0, lead_status=True, d_rel=12.0, v_rel=-5.0, v_lead=10.0)
+  assert r_emerg.a_target == pytest.approx(-2.60)
+  assert r_emerg.shaped is False
+
+
+def test_stock_comfort_shaper_lead_anticipation_and_lc_damper():
+  from openpilot.selfdrive.controls.lib.stock_comfort_shaper import StockComfortShaper
+
+  sh = StockComfortShaper(dt=0.05)
+  # Early lead deceleration anticipation pulls positive/neutral target down to coast/pre-decel
+  for _ in range(12):
+    r_ant = sh.shape(
+      a_raw=0.0, v_ego=18.0, lead_status=True, lead_radar=True,
+      d_rel=25.0, v_rel=-1.5, v_lead=16.5, a_lead=-1.4, t_follow=1.45,
+    )
+  assert r_ant.lead_anticipated is True
+  assert r_ant.a_target < -0.20
+
+  # Newly acquired non-urgent lead braking shock is damped
+  sh.reset(0.0)
+  r_acq = sh.shape(
+    a_raw=-1.60, v_ego=15.0, lead_status=True, lead_radar=True,
+    d_rel=28.0, v_rel=-2.0, v_lead=13.0, a_lead=-0.3,
+  )
+  assert r_acq.a_target > -1.0

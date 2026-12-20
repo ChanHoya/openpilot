@@ -409,7 +409,7 @@ def compute_curve_inner_curvature_assist(base_curvature, yaws, yaw_rates, t_idxs
   if lane_est is not None:
     y_center, lane_width, lane_conf = lane_est
     drift_metric = curve_sign * y_center
-    max_inner_shift = min(0.24 * bias_strength * curve_activity * speed_damping * high_curv_taper, max(0.0, 0.5 * lane_width - 1.25))
+    max_inner_shift = min((0.07 * ramp + 0.18 * bias_strength) * curve_activity * speed_damping * high_curv_taper, max(0.0, 0.5 * lane_width - 1.25))
     inside_clearance = 0.5 * lane_width + drift_metric
     try:
       if lane_lines is not None and lane_line_probs is not None and len(lane_lines) >= 3 and len(lane_line_probs) >= 3:
@@ -428,7 +428,7 @@ def compute_curve_inner_curvature_assist(base_curvature, yaws, yaw_rates, t_idxs
   # 1. Curve-entry preview lead: advance steering as curvature builds ahead in same direction
   delta_kappa_lead = 0.0
   if not already_inside and (preview_curvature * curve_sign) > 0.0 and abs(preview_curvature) > abs(base):
-    delta_kappa_lead = 0.35 * bias_strength * curve_activity * s_curve_factor * high_curv_taper * (preview_curvature - base)
+    delta_kappa_lead = (0.12 * ramp + 0.28 * bias_strength) * curve_activity * s_curve_factor * high_curv_taper * (preview_curvature - base)
 
   # 2. Lane-bounded inner-curve bias & asymmetric outer-drift guard
   delta_kappa_lane = 0.0
@@ -458,7 +458,10 @@ def compute_curve_inner_curvature_assist(base_curvature, yaws, yaw_rates, t_idxs
       # Centered or mild inside: gentle guidance only at entry
       delta_kappa_lane = lane_conf * ramp * s_curve_factor * apex_factor * high_curv_taper * 0.45 * pure_pursuit_curv
 
-  outer_headroom = 1.25 if is_outer_drift else float(np.interp(intrusion_blend, [0.0, 1.0], [1.0, 2.40]))
+  if is_outer_drift:
+    outer_headroom = float(np.interp(drift_metric, [0.10, 0.35], [1.25, 1.45]))
+  else:
+    outer_headroom = float(np.interp(intrusion_blend, [0.0, 1.0], [1.0, 2.40]))
   max_delta = (0.28 + 0.42 * bias_strength) * max(ramp, intrusion_blend) * outer_headroom / max(v_ego ** 2, 25.0)
   raw_delta = delta_kappa_lead + delta_kappa_lane
   # Dampen mid-curve outward unwind while the curve ahead is still holding/tightening with safe inside clearance

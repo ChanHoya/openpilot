@@ -928,37 +928,61 @@ class DriveReportTracker:
       self._cp_lead_dec_t0 = None
       self._cp_lead_acc_t0 = None
 
-    # 3. Lateral / cornering stability
-    torque_state = None
+    # 3. Lateral / cornering stability (supports torqueState and angleState/pidState)
+    lat_state = None
+    lat_kind = ""
     if controls_state is not None:
       lcs = getattr(controls_state, "lateralControlState", None)
       if lcs is not None:
         which_fn = getattr(lcs, "which", None)
         if callable(which_fn):
           try:
-            if which_fn() == "torqueState":
-              torque_state = lcs.torqueState
+            which_val = str(which_fn())
           except Exception:
-            torque_state = None
+            which_val = ""
+          if which_val in ("torqueState", "angleState", "pidState"):
+            lat_kind = which_val
+            lat_state = getattr(lcs, which_val, None)
         else:
-          torque_state = getattr(lcs, "torqueState", None)
+          for candidate in ("torqueState", "angleState", "pidState"):
+            obj = getattr(lcs, candidate, None)
+            if obj is not None:
+              lat_kind = candidate
+              lat_state = obj
+              break
 
-    if is_moving and lat_auto and torque_state is not None:
+    if is_moving and lat_auto and lat_state is not None:
       self._cp_lat_active_s += dt
-      try:
-        output = float(getattr(torque_state, "output", 0.0) or 0.0)
-      except (TypeError, ValueError):
-        output = 0.0
-      saturated = bool(getattr(torque_state, "saturated", False)) or (math.isfinite(output) and abs(output) >= 0.95)
+      saturated = bool(getattr(lat_state, "saturated", False))
+      if lat_kind == "torqueState":
+        try:
+          output = float(getattr(lat_state, "output", 0.0) or 0.0)
+        except (TypeError, ValueError):
+          output = 0.0
+        saturated = saturated or (math.isfinite(output) and abs(output) >= 0.95)
+        try:
+          actual_lat = float(getattr(lat_state, "actualLateralAccel", float("nan")))
+          desired_lat = float(getattr(lat_state, "desiredLateralAccel", float("nan")))
+        except (TypeError, ValueError):
+          actual_lat = float("nan")
+          desired_lat = float("nan")
+      else:
+        try:
+          curv = float(getattr(controls_state, "curvature", float("nan")))
+          des_curv = float(getattr(controls_state, "desiredCurvature", float("nan")))
+        except (TypeError, ValueError):
+          curv = float("nan")
+          des_curv = float("nan")
+        if math.isfinite(curv) and math.isfinite(des_curv):
+          v_sq = v_ego * v_ego
+          actual_lat = curv * v_sq
+          desired_lat = des_curv * v_sq
+        else:
+          actual_lat = float("nan")
+          desired_lat = float("nan")
+
       if saturated:
         self._cp_lat_sat_s += dt
-
-      try:
-        actual_lat = float(getattr(torque_state, "actualLateralAccel", float("nan")))
-        desired_lat = float(getattr(torque_state, "desiredLateralAccel", float("nan")))
-      except (TypeError, ValueError):
-        actual_lat = float("nan")
-        desired_lat = float("nan")
 
       if math.isfinite(actual_lat) and math.isfinite(desired_lat):
         err = actual_lat - desired_lat

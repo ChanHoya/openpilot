@@ -1,0 +1,251 @@
+"""Lightweight comfort and safety shaper for openpilot 1.0 longitudinal control.
+
+Preserves Scarab E2E + Smart Lead Planner judgment while smoothing:
+- low-speed traffic creep gap-opening surges,
+- post-curve straight-line acceleration surges,
+- final-stop comfort flare ("limousine stop"),
+- early lead-deceleration anticipation, and
+- sudden lead-acquisition / lane-change braking shocks.
+
+Emergency braking and FCW/stop conditions always bypass shaping immediately.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import math
+import numpy as np
+
+from openpilot.common.constants import CV
+from openpilot.common.filter_simple import FirstOrderFilter
+from openpilot.common.realtime import DT_MDL
+
+
+def _safe_float(val, default: float = 0.0) -> float:
+  try:
+    f = float(val)
+    return f if math.isfinite(f) else default
+  except (TypeError, ValueError):
+    return default
+
+
+@dataclass(frozen=True)
+class StockShapeResult:
+  a_target: float
+  a_raw: float
+  shaped: bool = False
+  stop_flared: bool = False
+  lead_anticipated: bool = False
+
+
+class StockComfortShaper:
+  """Stateful asymmetric S-curve comfort shaper for OP 1.0 planner outputs."""
+
+  def __init__(self, dt: float = DT_MDL):
+    self.dt = max(1e-3, float(dt))
+    self.prev_a = 0.0
+    self.a_lead_filt = FirstOrderFilter(0.0, 0.35, self.dt)
+    self.lead_age = 0.0
+    self._prev_d_rel = 1e3
+    self.curve_exit_timer = 0.0
+
+  def reset(self, init_a: float = 0.0) -> None:
+    self.prev_a = _safe_float(init_a, 0.0)
+    self.a_lead_filt.x = 0.0
+    self.lead_age = 0.0
+    self._prev_d_rel = 1e3
+    self.curve_exit_timer = 0.0
+
+  def update_lead_filter(self, lead_status: bool, a_lead: float, d_rel: float) -> None:
+    if lead_status:
+      d_safe = max(0.0, _safe_float(d_rel, 1e3))
+      a_safe = _safe_float(a_lead, 0.0)
+      if self.lead_age == 0.0 or abs(d_safe - self._prev_d_rel) > 6.0:
+        self.a_lead_filt.x = a_safe
+        self.lead_age = self.dt
+      else:
+        self.a_lead_filt.update(a_safe)
+        self.lead_age += self.dt
+      self._prev_d_rel = d_safe
+    else:
+      self.a_lead_filt.x = 0.0
+      self.lead_age = 0.0
+      self._prev_d_rel = 1e3
+
+  def shape(
+    self,
+    *,
+    a_raw: float,
+    v_ego: float,
+    a_ego: float = 0.0,
+    pitch: float = 0.0,
+    lead_status: bool = False,
+    lead_radar: bool = True,
+    d_rel: float = 1e3,
+    v_rel: float = 0.0,
+    v_lead: float = 0.0,
+    a_lead: float = 0.0,
+    t_follow: float = 1.45,
+    stop_dist: float = 6.0,
+    curve_offset: float = 0.0,
+    should_stop: bool = False,
+    fcw: bool = False,
+    reset_state: bool = False,
+    soft_hold_active: bool = False,
+    blinker_active: bool = False,
+    lane_change_active: bool = False,
+  ) -> StockShapeResult:
+    a_in = _safe_float(a_raw, 0.0)
+    if reset_state or soft_hold_active:
+      out = min(a_in, 0.0) if soft_hold_active else a_in
+      self.reset(out)
+      return StockShapeResult(a_target=out, a_raw=a_in, shaped=(out != a_in))
+
+    v_safe = max(0.0, _safe_float(v_ego, 0.0))
+    v_kph = v_safe * CV.MS_TO_KPH
+    pitch_safe = float(np.clip(_safe_float(pitch, 0.0), -0.25, 0.25))
+    curve_decel = max(0.0, -_safe_float(curve_offset, 0.0))
+    if curve_decel > 0.03:
+      self.curve_exit_timer = 1.8
+    else:
+      self.curve_exit_timer = max(0.0, self.curve_exit_timer - self.dt)
+
+    a_coast = -0.25
+    d_safe = max(0.0, _safe_float(d_rel, 1e3)) if lead_status else 1e3
+    v_rel_safe = _safe_float(v_rel, 0.0)
+    v_lead_safe = max(0.0, _safe_float(v_lead, 0.0))
+    t_follow_safe = max(0.5, _safe_float(t_follow, 1.45))
+    stop_dist_safe = max(3.0, _safe_float(stop_dist, 6.0))
+    self.update_lead_filter(lead_status, a_lead, d_safe)
+    a_lead_f = float(self.a_lead_filt.x)
+
+    if lead_status and d_safe > 0.1:
+      d_desired = v_safe * t_follow_safe + stop_dist_safe
+      d_headroom = d_safe - d_desired
+      d_gap = d_safe - stop_dist_safe
+      ttc = d_safe / max(-v_rel_safe, 0.1) if v_rel_safe < -0.1 else 999.0
+      a_kin = -(v_rel_safe ** 2) / (2.0 * max(1.0, d_gap)) if (v_rel_safe < -0.1 and d_gap > 1.0) else (-3.0 if v_rel_safe < -0.5 else 0.0)
+    else:
+      d_headroom = 999.0
+      d_gap = 999.0
+      ttc = 999.0
+      a_kin = 0.0
+
+    hard_emergency = bool(fcw or should_stop or a_in < -2.30 or (lead_status and ttc < 2.2))
+    is_urgent = bool(fcw or should_stop or a_in < -1.85 or (lead_status and (d_gap < 2.5 or ttc < 3.0)))
+
+    if hard_emergency:
+      self.prev_a = a_in
+      return StockShapeResult(a_target=a_in, a_raw=a_in, shaped=False)
+
+    target = a_in
+    shaped = False
+    stop_flared = False
+    lead_anticipated = False
+    prev_before = self.prev_a
+
+    # 1) Early lead-deceleration anticipation (#2a)
+    if (lead_status and lead_radar and not (blinker_active or lane_change_active)
+        and v_kph >= 25.0 and d_safe > 8.0 and d_safe < max(55.0, v_safe * 2.8)
+        and a_lead_f < -0.55 and d_headroom < 5.0
+        and (v_rel_safe < -0.65 or (v_rel_safe < -0.25 and a_lead_f < -1.10))):
+      al_w = float(np.clip(np.interp(-a_lead_f, [0.55, 1.45], [0.0, 1.0]), 0.0, 1.0))
+      vr_w = float(np.clip(np.interp(-v_rel_safe, [0.25, 2.20], [0.20, 1.0]), 0.0, 1.0))
+      hr_w = float(np.clip(np.interp(d_headroom, [-6.0, 1.0, 5.0], [1.0, 0.70, 0.0]), 0.0, 1.0))
+      if al_w * hr_w > 0.08:
+        antic_a = float(np.clip(
+          a_coast + 0.65 * (a_lead_f + 0.45) * hr_w * vr_w - 0.18 * max(0.0, -v_rel_safe - 0.8) * hr_w,
+          -1.35,
+          a_coast,
+        ))
+        early_lead = a_coast * (1.0 - al_w) + antic_a * al_w
+        if target > early_lead:
+          target = early_lead
+          shaped = True
+          lead_anticipated = True
+
+    # 2) Sudden lead-acquisition / lane-change shock damper (#2b)
+    if lead_status and not is_urgent and target < -0.55 and v_safe > 8.0 and v_lead_safe > 3.0:
+      if (blinker_active or lane_change_active) and ttc >= 4.0 and d_gap > 3.0 and a_kin > -0.95:
+        lc_floor = max(min(a_kin * 1.20 - 0.15, a_coast), -1.25)
+        if target < lc_floor:
+          target = lc_floor
+          shaped = True
+      if self.lead_age < 0.7 and d_gap > 8.0 and ttc >= 5.0 and a_kin > -0.85 and a_lead_f > -1.0 and v_rel_safe > -5.5:
+        acq_floor = max(min(a_kin * 1.25 - 0.20, a_coast), -1.25)
+        if target < acq_floor:
+          target = acq_floor
+          shaped = True
+
+    # 3) Final-stop comfort flare ("limousine stop", #3c)
+    if (lead_status and not fcw and not should_stop and ttc >= 2.5
+        and 0.15 < v_safe < 3.5 and target < -0.18 and pitch_safe < 0.06):
+      grade_w = float(np.interp(pitch_safe, [-0.03, 0.02, 0.06], [1.0, 0.85, 0.0]))
+      d_stop_margin = d_safe - 4.2
+      if grade_w > 0.0 and d_stop_margin > 0.4 and v_rel_safe > -2.5:
+        a_req_stop = -(v_safe ** 2) / (2.0 * d_stop_margin)
+        if a_req_stop > target + 0.08:
+          flare_target = max(target, min(a_req_stop - 0.12, -0.18))
+          target = target + grade_w * (flare_target - target)
+          shaped = True
+          stop_flared = True
+
+    # 4) Low-speed traffic creep accel cap
+    if not is_urgent and lead_status and d_safe < 30.0 and v_kph < 45.0 and target > 0.0:
+      cap = float(np.interp(v_kph, [0.0, 15.0, 35.0, 45.0], [1.22, 1.12, 1.05, 1.35]))
+      w_d = float(np.clip(np.interp(d_safe, [20.0, 30.0], [1.0, 0.0]), 0.0, 1.0))
+      w_v = float(np.clip(np.interp(v_kph, [35.0, 45.0], [1.0, 0.0]), 0.0, 1.0))
+      eff_w = w_d * w_v
+      eff_cap = target * (1.0 - eff_w) + min(target, cap) * eff_w
+      if eff_cap < target:
+        target = eff_cap
+        shaped = True
+
+    # 5) S-curve asymmetric jerk limiter (#4)
+    if not is_urgent:
+      if target > prev_before:
+        if lead_status and d_safe < 45.0:
+          base_up = float(np.interp(v_kph, [5.0, 18.0, 35.0, 55.0], [1.05, 0.90, 0.80, 0.75]))
+        else:
+          base_up = float(np.interp(v_kph, [10.0, 30.0, 60.0, 100.0], [1.35, 1.05, 0.80, 0.65]))
+        if self.curve_exit_timer > 0.0:
+          exit_cap = float(np.interp(self.curve_exit_timer, [0.0, 1.8], [base_up, 0.60]))
+          base_up = min(base_up, exit_cap)
+        if -0.10 <= prev_before <= 0.45:
+          base_up *= float(np.interp(prev_before, [-0.10, 0.15, 0.45], [0.55, 0.72, 1.0]))
+        if prev_before < -0.35:
+          base_up = max(base_up, 2.20 if not lead_status else 1.80)
+        new_t = min(target, prev_before + base_up * self.dt)
+        if new_t != target:
+          target = new_t
+          shaped = True
+      elif target < prev_before:
+        max_down = 0.90 if prev_before > 0.0 else 0.85
+        if lead_status:
+          threat_scale = max(
+            float(np.interp(-v_rel_safe, [1.2, 2.5], [0.0, 1.0])),
+            float(np.interp(-a_kin, [0.40, 0.75], [0.0, 1.0])),
+            float(np.interp(-a_lead_f, [0.85, 1.50], [0.0, 1.0])),
+          )
+          brake_need = max(0.0, -a_kin, -target * threat_scale)
+          max_down = max(max_down, float(np.interp(brake_need, [0.45, 0.90, 1.50], [0.85, 1.55, 2.80])))
+          if prev_before > 0.05 and v_rel_safe < -1.0:
+            max_down = max(max_down, float(np.interp(-v_rel_safe, [1.0, 4.0], [1.20, 3.00])))
+        if curve_decel > 0.55:
+          max_down = max(max_down, float(np.interp(curve_decel, [0.55, 1.50], [0.90, 1.45])))
+        if (prev_before <= 0.05 and lead_status and self.lead_age < 0.7
+            and d_gap > 8.0 and ttc >= 5.0 and a_kin > -0.85 and a_lead_f > -1.0):
+          max_down = min(max_down, 1.20)
+        new_t = max(target, prev_before - max_down * self.dt)
+        if new_t != target:
+          target = new_t
+          shaped = True
+
+    self.prev_a = float(target)
+    return StockShapeResult(
+      a_target=float(target),
+      a_raw=a_in,
+      shaped=shaped,
+      stop_flared=stop_flared,
+      lead_anticipated=lead_anticipated,
+    )

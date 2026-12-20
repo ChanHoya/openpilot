@@ -213,3 +213,36 @@ def test_live_stats_tracks_four_channels_and_active_flags():
   by_k4 = {it["key"]: it for it in tracker.get_live_stats()["items"]}
   assert not any(by_k4[k]["active"] for k in ("auto", "steer", "gas", "brake"))
 
+
+def test_control_precision_lateral_angle_state_supported():
+  tracker = DriveReportTracker()
+  wall0 = 1795430000.0
+
+  class FakeAngleLCS:
+    def __init__(self, saturated=False):
+      self.angleState = NS(active=True, steeringAngleDeg=12.0, steeringAngleDesiredDeg=14.0, output=0.0, saturated=saturated)
+
+    def which(self):
+      return "angleState"
+
+  v = 20.0
+  for i in range(250):
+    t = 10.0 + i * 0.1
+    sat = (i % 10 == 0)
+    ctrl_st = NS(
+      curvature=0.0020 + (0.0005 if i % 4 < 2 else -0.0005),
+      desiredCurvature=0.0025,
+      lateralControlState=FakeAngleLCS(saturated=sat),
+    )
+    tracker.update(t, _cs(gear="drive", v=v), _cc(True, True, True), _sd(True), controls_state=ctrl_st, wall_t=wall0 + i * 0.1)
+
+  report = tracker.update(35.5, _cs(gear="park", v=0.0), _cc(False, False, False), _sd(False), wall_t=wall0 + 25.5)
+  assert report is not None
+  cp = report["control_precision"]
+  assert cp["has_data"] is True
+  lat = cp["lateral"]
+  assert lat["active_time_s"] > 10.0
+  assert lat["lat_err_rms"] > 0.0
+  assert lat["curve_lat_err_rms"] > 0.0
+  assert lat["saturation_pct"] > 0.0
+

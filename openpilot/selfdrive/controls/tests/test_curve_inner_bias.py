@@ -410,3 +410,23 @@ def test_entry_smooth_factor_default_bias_10_reduces_entry_lag():
   assert 0.85 <= f80_s6 < f30_s6 < f10_s6 < 0.96
 
 
+def test_default_bias_10_meaningful_entry_lead_and_outer_drift_recovery():
+  v_ego = 18.0
+  base_curv = 0.004
+  preview_curv = 0.009
+  yaws, rates, t_idxs = _make_trajectory(base_curv, preview_curv, v_ego)
+  centered_lines, probs = _make_lane_lines(y_center=0.0)
+  outer_lines, _ = _make_lane_lines(y_center=0.32)
+
+  c_center = compute_curve_inner_curvature_assist(
+    base_curv, yaws, rates, t_idxs, v_ego, 0.3, 10.0,
+    lane_lines=centered_lines, lane_line_probs=probs,
+  )
+  c_outer = compute_curve_inner_curvature_assist(
+    base_curv, yaws, rates, t_idxs, v_ego, 0.3, 10.0,
+    lane_lines=outer_lines, lane_line_probs=probs,
+  )
+  assert (c_center - base_curv) >= 0.0005
+  assert (c_outer - base_curv) > (c_center - base_curv)
+
+

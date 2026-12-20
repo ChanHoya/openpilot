@@ -480,6 +480,28 @@ def test_severe_curve_entry_escalates_past_gentle_cap_for_tight_ramp():
   assert max(step_rises) <= CURVE_ENTRY_SEVERE_ONSET_JERK * 0.05 + 1e-4
 
 
+def test_curve_entry_factor_below_one_not_hard_clipped_at_148():
+  """AutoCurveSpeedFactor=85 lifts lat_start smoothly to ~1.96 m/s^2 instead of hard-clipping at 1.48."""
+  from openpilot.selfdrive.controls.lib.human_longitudinal import _curve_entry_thresholds
+
+  lat_120 = _curve_entry_thresholds(10.0, 1.20)[0]
+  lat_100 = _curve_entry_thresholds(10.0, 1.00)[0]
+  lat_095 = _curve_entry_thresholds(10.0, 0.95)[0]
+  lat_085 = _curve_entry_thresholds(10.0, 0.85)[0]
+  lat_065 = _curve_entry_thresholds(10.0, 0.65)[0]
+
+  assert lat_120 == pytest.approx(1.07, abs=0.02)
+  assert lat_100 == pytest.approx(1.48, abs=0.02)
+  assert 1.90 <= lat_085 <= 2.02
+  assert lat_120 < lat_100 < lat_095 < lat_085 < lat_065 <= 2.35
+
+  # A 1.75 m/s^2 moderate corner triggers decel at factor=1.00 but stays brisk (0) at factor=0.85
+  v_ego = 20.0
+  mod_175 = _make_curve_model(v_ego, lambda t: (1.75 / (v_ego ** 2)) if t >= 1.0 else 0.0)
+  assert compute_curve_entry_decel_target(mod_175, v_ego, curve_inner_bias=10.0, curve_speed_factor=1.00)[0] > 0.0
+  assert compute_curve_entry_decel_target(mod_175, v_ego, curve_inner_bias=10.0, curve_speed_factor=0.85)[0] == 0.0
+
+
 def test_distant_highway_lead_never_triggers_false_urgent_or_165_slam():
   """Replays seg 40 (129 km/h, V, d=104m, vr=-4.4) and seg 49 (89.5 km/h, R, d=65m, vr=-7.2, al=+1.42)."""
   # Case A: seg 40 t=2433.8 — 129.2 km/h, vision lead at 103.7m, vr=-4.4, a_mpc=-0.20 (no braking panic needed!)

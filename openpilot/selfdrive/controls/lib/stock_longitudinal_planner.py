@@ -19,6 +19,7 @@ from openpilot.selfdrive.controls.lib.drive_helpers import CONTROL_N
 from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import T_IDXS as T_IDXS_MPC
 from openpilot.selfdrive.controls.lib.stock_accel_boost import AccelBoost
+from openpilot.selfdrive.controls.lib.stock_comfort_shaper import StockComfortShaper
 from openpilot.selfdrive.controls.lib.stock_curve_speed import CurveSpeed
 from openpilot.selfdrive.controls.lib.stock_long_mpc import LongitudinalPlanSource, StockLongitudinalMpc
 from openpilot.selfdrive.modeld.constants import ModelConstants
@@ -79,6 +80,29 @@ def get_cruise_accel(v_cruise: float, v_ego: float, a_cruise_prev: float, a_targ
   return float(np.clip(target_accel, min(a_cruise_prev, a_target_prev) - j_cruise * dt, a_cruise_prev + j_cruise * dt))
 
 
+def get_camera_bump_cruise_accel(v_cruise: float, v_ego: float, a_cruise_prev: float, a_target_prev: float, dt: float,
+                                 decel_rate: float, cam_cap_age: float) -> float:
+  """Soft S-curve coast-first camera/bump deceleration onset that ramps smoothly to configured decel_rate."""
+  v_err = v_cruise - v_ego
+  if v_err >= 0.0:
+    return get_cruise_accel(v_cruise, v_ego, a_cruise_prev, a_target_prev, dt, a_min=-decel_rate)
+
+  overspeed = -v_err
+  p_gain = float(np.interp(overspeed, [0.0, 2.0, 4.5, 8.0], [0.55, 0.65, 0.80, 1.00]))
+  urg = float(np.interp(overspeed, [4.5, 7.5], [0.0, 1.0]))
+  onset_frac = max(urg, float(np.interp(cam_cap_age, [0.0, 0.6, 1.4], [0.35, 0.65, 1.0])))
+  a_min_eff = -min(decel_rate, max(0.40, decel_rate * onset_frac))
+
+  j_cruise = float(np.interp(v_ego, J_CRUISE_BP, J_CRUISE_VALS))
+  j_down = j_cruise
+  if cam_cap_age < 1.4 and min(a_cruise_prev, a_target_prev) > -0.45:
+    j_soft = float(np.interp(cam_cap_age, [0.0, 0.8, 1.4], [0.42, 0.60, j_down]))
+    j_down = j_soft + urg * (j_down - j_soft)
+
+  target_accel = np.clip(v_err * p_gain, a_min_eff, ACCEL_MAX)
+  return float(np.clip(target_accel, min(a_cruise_prev, a_target_prev) - j_down * dt, a_cruise_prev + j_cruise * dt))
+
+
 def get_camera_bump_speed_cap_kph(sm, base_v_cruise_kph: float) -> tuple[float, bool, str]:
   """Return (effective_v_cruise_kph, is_capped, source) applying only Korean camera/bump caps."""
   base = float(base_v_cruise_kph)
@@ -120,6 +144,23 @@ def _read_live_roll(sm) -> float:
     return 0.0
 
 
+def _read_live_pitch(sm) -> float:
+  try:
+    seen_ok = not hasattr(sm, "seen") or bool(sm.seen.get("liveLocationKalman", False))
+    valid_ok = not hasattr(sm, "valid") or bool(sm.valid.get("liveLocationKalman", False))
+    if seen_ok and valid_ok:
+      llk = sm["liveLocationKalman"]
+      orient = getattr(llk, "orientationNED", None)
+      vals = getattr(orient, "value", None)
+      if vals is not None and len(vals) >= 2:
+        pitch = float(vals[1])
+        if np.isfinite(pitch):
+          return pitch
+  except (KeyError, TypeError, AttributeError):
+    pass
+  return 0.0
+
+
 def _map_xstate(source, should_stop: bool) -> int:
   if source in (LongitudinalPlanSource.lead0, LongitudinalPlanSource.lead1, "lead0", "lead1"):
     return 0  # XState.lead
@@ -141,10 +182,12 @@ class StockLongitudinalPlanner:
     self.fcw = False
     self.accel_boost = AccelBoost(dt=dt)
     self.curve_speed = CurveSpeed(dt=dt)
+    self.comfort_shaper = StockComfortShaper(dt=dt)
 
     self.v_desired_filter = FirstOrderFilter(init_v, 2.0, self.dt)
     self.a_cruise = float(init_a)
     self.output_a_target = float(init_a)
+    self.output_a_target_base = float(init_a)
     self.output_v_target_now = float(init_v)
     self.output_j_target_now = 0.0
     self.output_should_stop = False
@@ -152,6 +195,7 @@ class StockLongitudinalPlanner:
     self.vCluRatio = 1.0
     self.camera_bump_capped = False
     self.camera_bump_source = ""
+    self._cam_cap_age = 0.0
 
     self._params = params if params is not None else Params()
     self._camera_bump_decel_rate = _read_camera_bump_decel_rate(self._params)
@@ -200,15 +244,23 @@ class StockLongitudinalPlanner:
     if reset_state:
       self.v_desired_filter.x = v_ego
       self.output_a_target = float(np.clip(float(cs.aEgo), ACCEL_MIN, ACCEL_MAX))
+      self.output_a_target_base = self.output_a_target
       self.a_cruise = self.output_a_target
       self.accel_boost.reset()
       self.curve_speed.reset()
+      self.comfort_shaper.reset(self.output_a_target)
+      self._cam_cap_age = 0.0
 
+    self._cam_cap_age = (self._cam_cap_age + self.dt) if (camera_bump_capped and not reset_state) else 0.0
     self.v_desired_filter.x = max(0.0, float(self.v_desired_filter.update(v_ego)))
 
     roll = _read_live_roll(sm)
+    pitch = _read_live_pitch(sm)
+    current_curvature = float(getattr(sm["controlsState"], "curvature", 0.0) or 0.0)
+    if not math.isfinite(current_curvature):
+      current_curvature = 0.0
     model_v2 = sm["modelV2"]
-    curve_offset = self.curve_speed.update(model_v2, roll)
+    curve_offset = self.curve_speed.update(model_v2, roll, v_ego=v_ego, current_curvature=current_curvature)
     output_a_target_e2e_raw = float(model_v2.action.desiredAcceleration) + curve_offset
     output_should_stop_e2e = bool(model_v2.action.shouldStop)
 
@@ -240,7 +292,13 @@ class StockLongitudinalPlanner:
       radar_lead=sm["radarState"].leadOne,
     )
 
-    self.a_cruise = get_cruise_accel(v_cruise, self.v_desired_filter.x, self.a_cruise, self.output_a_target, self.dt, a_cruise_min)
+    if camera_bump_capped and not bool(sm["controlsState"].forceDecel):
+      self.a_cruise = get_camera_bump_cruise_accel(
+        v_cruise, self.v_desired_filter.x, self.a_cruise, self.output_a_target,
+        self.dt, self._camera_bump_decel_rate, self._cam_cap_age,
+      )
+    else:
+      self.a_cruise = get_cruise_accel(v_cruise, self.v_desired_filter.x, self.a_cruise, self.output_a_target, self.dt, a_cruise_min)
     cruise_should_stop = stock_should_stop(v_ego, self.a_cruise, v_ego_stopping=v_ego_stopping)
 
     output_a_target_e2e = self.accel_boost.update(
@@ -258,10 +316,57 @@ class StockLongitudinalPlanner:
       (output_a_target_e2e, LongitudinalPlanSource.e2e, output_should_stop_e2e),
     ]
     output_a_target, self.mpc.source, _ = min(candidates, key=lambda c: c[0])
+    if curve_offset < -0.05 and not soft_hold_active:
+      output_a_target = min(output_a_target, curve_offset)
     self.output_should_stop = any(stop_flag for _, _, stop_flag in candidates) or soft_hold_active
     if soft_hold_active:
       output_a_target = min(output_a_target, 0.0)
-    self.output_a_target = float(np.clip(output_a_target, ACCEL_MIN, ACCEL_MAX))
+
+    lead_one = sm["radarState"].leadOne
+    lead_status = bool(getattr(lead_one, "status", False))
+    lead_radar = bool(getattr(lead_one, "radar", True))
+    d_rel = float(getattr(lead_one, "dRel", 1e3) or 1e3) if lead_status else 1e3
+    v_lead = float(getattr(lead_one, "vLead", 0.0) or 0.0) if lead_status else 0.0
+    v_rel = float(getattr(lead_one, "vRel", v_lead - v_ego) or (v_lead - v_ego)) if lead_status else 0.0
+    a_lead = float(getattr(lead_one, "aLeadK", 0.0) or 0.0) if lead_status else 0.0
+    blinker_active = bool(getattr(cs, "leftBlinker", False) or getattr(cs, "rightBlinker", False))
+    lane_change_active = False
+    meta = getattr(model_v2, "meta", None)
+    if meta is not None:
+      lc_state = getattr(meta, "laneChangeState", None)
+      if lc_state is not None:
+        try:
+          lane_change_active = int(getattr(lc_state, "raw", lc_state)) in (
+            int(log.LaneChangeState.preLaneChange),
+            int(log.LaneChangeState.laneChangeStarting),
+            int(log.LaneChangeState.laneChangeFinishing),
+          )
+        except (TypeError, ValueError):
+          lane_change_active = str(lc_state) in ("preLaneChange", "laneChangeStarting", "laneChangeFinishing")
+
+    self.output_a_target_base = float(np.clip(output_a_target, ACCEL_MIN, ACCEL_MAX))
+    shaped = self.comfort_shaper.shape(
+      a_raw=self.output_a_target_base,
+      v_ego=v_ego,
+      a_ego=float(cs.aEgo),
+      pitch=pitch,
+      lead_status=lead_status,
+      lead_radar=lead_radar,
+      d_rel=d_rel,
+      v_rel=v_rel,
+      v_lead=v_lead,
+      a_lead=a_lead,
+      t_follow=float(self.mpc.t_follow),
+      stop_dist=float(getattr(self.mpc, "desired_distance", 6.0) or 6.0) if v_ego < 0.5 else 6.0,
+      curve_offset=curve_offset,
+      should_stop=self.output_should_stop,
+      fcw=self.fcw,
+      reset_state=reset_state,
+      soft_hold_active=soft_hold_active,
+      blinker_active=blinker_active,
+      lane_change_active=lane_change_active,
+    )
+    self.output_a_target = float(np.clip(shaped.a_target, ACCEL_MIN, ACCEL_MAX))
 
     self.v_desired_filter.x = max(0.0, self.v_desired_filter.x + self.dt * (self.output_a_target + a_prev) / 2.0)
     self.output_v_target_now = float(v_ego)
@@ -289,7 +394,7 @@ class StockLongitudinalPlanner:
     lp.fcw = self.fcw
 
     lp.aTarget = float(self.output_a_target)
-    lp.aTargetBase = float(self.output_a_target)
+    lp.aTargetBase = float(self.output_a_target_base)
     lp.vTargetNow = float(self.output_v_target_now)
     lp.jTargetNow = float(self.output_j_target_now)
     lp.shouldStop = bool(self.output_should_stop)

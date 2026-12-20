@@ -43,14 +43,17 @@ def get_open_road_cruise_bias(personality=log.LongitudinalPersonality.standard) 
 
 class AccelBoost:
   def __init__(self, dt: float = DT_MDL):
+    self.dt = float(dt)
     self.plan_ahead_filter = FirstOrderFilter(0.0, 0.3, dt, initialized=False)
     self.bias_filter = FirstOrderFilter(0.0, 1.0, dt)
     self.cruise_bias_filter = FirstOrderFilter(0.0, 0.8, dt)
+    self._curve_exit_timer = 0.0
 
   def reset(self) -> None:
     self.plan_ahead_filter.initialized = False
     self.bias_filter.x = 0.0
     self.cruise_bias_filter.x = 0.0
+    self._curve_exit_timer = 0.0
 
   def update(self, sm, output_a_target_e2e: float, curve_offset: float, *,
              camera_bump_capped: bool = False, v_cruise: float | None = None,
@@ -86,6 +89,11 @@ class AccelBoost:
     self.cruise_bias_filter.x = min(self.cruise_bias_filter.x, cruise_target_bias)
     self.cruise_bias_filter.update(cruise_target_bias)
 
-    total_bias = max(self.bias_filter.x, self.cruise_bias_filter.x)
-    gas_boost = gate * gain * max(float(output_a_target_e2e), 0.0)
+    if curve_offset < -0.03:
+      self._curve_exit_timer = 1.8
+    else:
+      self._curve_exit_timer = max(0.0, self._curve_exit_timer - self.dt)
+    exit_scale = float(np.interp(self._curve_exit_timer, [0.0, 1.8], [1.0, 0.0]))
+    total_bias = max(self.bias_filter.x, self.cruise_bias_filter.x) * exit_scale
+    gas_boost = gate * gain * max(float(output_a_target_e2e), 0.0) * exit_scale
     return float(output_a_target_e2e + gas_boost + total_bias)

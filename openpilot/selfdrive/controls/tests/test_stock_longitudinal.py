@@ -466,3 +466,28 @@ def test_stock_comfort_shaper_lead_anticipation_and_lc_damper():
     d_rel=28.0, v_rel=-2.0, v_lead=13.0, a_lead=-0.3,
   )
   assert r_acq.a_target > -1.0
+
+
+def test_stock_comfort_shaper_close_lead_departure_not_bypassed():
+  from openpilot.selfdrive.controls.lib.stock_comfort_shaper import StockComfortShaper
+
+  sh = StockComfortShaper(dt=0.05)
+  # Departing behind a close lead (d_rel=4.5m < 8.5m, v_rel=+2.5 m/s) must be capped & S-curve limited
+  outs = []
+  for _ in range(40):
+    r = sh.shape(
+      a_raw=1.95, v_ego=1.5, lead_status=True, lead_radar=True,
+      d_rel=4.5, v_rel=2.5, v_lead=4.0, a_lead=1.2,
+    )
+    outs.append(r.a_target)
+  assert outs[0] < 0.05
+  assert max(outs) <= 1.22
+
+  # Braking/closing behind a close lead (d_rel=7.0m, v_rel=-1.2 m/s) must still bypass dampers immediately
+  sh.reset(0.0)
+  r_close = sh.shape(
+    a_raw=-1.60, v_ego=4.0, lead_status=True, lead_radar=True,
+    d_rel=7.0, v_rel=-1.2, v_lead=2.8, a_lead=-0.5,
+  )
+  assert r_close.a_target == pytest.approx(-1.60)
+  assert r_close.shaped is False

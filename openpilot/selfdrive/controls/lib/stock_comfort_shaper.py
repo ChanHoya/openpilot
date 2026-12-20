@@ -132,7 +132,8 @@ class StockComfortShaper:
       a_kin = 0.0
 
     hard_emergency = bool(fcw or should_stop or a_in < -2.30 or (lead_status and ttc < 2.2))
-    is_urgent = bool(fcw or should_stop or a_in < -1.85 or (lead_status and (d_gap < 2.5 or ttc < 3.0)))
+    close_braking = bool(lead_status and d_gap < 2.5 and (a_in < -0.20 or v_rel_safe < -0.30))
+    is_urgent = bool(fcw or should_stop or a_in < -1.85 or close_braking or (lead_status and ttc < 3.0))
 
     if hard_emergency:
       self.prev_a = a_in
@@ -191,7 +192,7 @@ class StockComfortShaper:
           stop_flared = True
 
     # 4) Low-speed traffic creep accel cap
-    if not is_urgent and lead_status and d_safe < 30.0 and v_kph < 45.0 and target > 0.0:
+    if not fcw and not should_stop and lead_status and d_safe < 30.0 and v_kph < 45.0 and target > 0.0:
       cap = float(np.interp(v_kph, [0.0, 15.0, 35.0, 45.0], [1.22, 1.12, 1.05, 1.35]))
       w_d = float(np.clip(np.interp(d_safe, [20.0, 30.0], [1.0, 0.0]), 0.0, 1.0))
       w_v = float(np.clip(np.interp(v_kph, [35.0, 45.0], [1.0, 0.0]), 0.0, 1.0))

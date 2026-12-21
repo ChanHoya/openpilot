@@ -303,23 +303,33 @@ def _lane_center_and_width(lane_lines, lane_line_probs) -> tuple[float, float, f
   if lane_conf <= 0.0:
     return None
 
-  left_valid = l_prob > 0.35 and y_left is not None and -4.0 <= y_left <= 1.5
-  right_valid = r_prob > 0.35 and y_right is not None and -1.5 <= y_right <= 4.0
+  w_l = float(np.interp(l_prob, [0.25, 0.55], [0.0, 1.0])) if (y_left is not None and -4.0 <= y_left <= 1.5) else 0.0
+  w_r = float(np.interp(r_prob, [0.25, 0.55], [0.0, 1.0])) if (y_right is not None and -1.5 <= y_right <= 4.0) else 0.0
+  l_single_ok = (y_left is not None and -3.5 <= y_left <= -0.3)
+  r_single_ok = (y_right is not None and 0.3 <= y_right <= 3.5)
 
-  if left_valid and right_valid:
+  if w_l > 0.0 and w_r > 0.0:
     raw_width = y_right - y_left
     width_mod = float(np.interp(raw_width, [2.0, 2.5], [0.0, 1.0]) * np.interp(raw_width, [4.5, 5.5], [1.0, 0.0]))
-    lane_conf *= width_mod
-    if lane_conf <= 0.0:
+    w_both = min(w_l, w_r) * width_mod
+    y_both = 0.5 * (y_left + y_right)
+    w_lane_both = float(np.clip(raw_width, 2.5, 4.0))
+    rem_l = max(0.0, w_l - w_both) if l_single_ok else 0.0
+    rem_r = max(0.0, w_r - w_both) if r_single_ok else 0.0
+    w_tot = w_both + rem_l + rem_r
+    if w_tot <= 1e-4:
       return None
-    y_center = 0.5 * (y_left + y_right)
-    lane_width = float(np.clip(raw_width, 2.5, 4.0))
-  elif left_valid and -3.5 <= y_left <= -0.3:
+    y_center = (w_both * y_both + rem_l * (y_left + 1.60) + rem_r * (y_right - 1.60)) / w_tot
+    lane_width = (w_both * w_lane_both + (rem_l + rem_r) * 3.2) / w_tot
+    lane_conf *= min(1.0, w_tot / max(max(w_l, w_r), 1e-4))
+  elif w_l > 0.0 and l_single_ok:
     y_center = y_left + 1.60
     lane_width = 3.2
-  elif right_valid and 0.3 <= y_right <= 3.5:
+    lane_conf = float(np.interp(l_prob, [0.25, 0.60], [0.0, 1.0]))
+  elif w_r > 0.0 and r_single_ok:
     y_center = y_right - 1.60
     lane_width = 3.2
+    lane_conf = float(np.interp(r_prob, [0.25, 0.60], [0.0, 1.0]))
   else:
     return None
 
@@ -413,14 +423,20 @@ def compute_curve_inner_curvature_assist(base_curvature, yaws, yaw_rates, t_idxs
     inside_clearance = 0.5 * lane_width + drift_metric
     try:
       if lane_lines is not None and lane_line_probs is not None and len(lane_lines) >= 3 and len(lane_line_probs) >= 3:
-        if curve_sign > 0.0 and float(lane_line_probs[2]) > 0.40:
-          y_in = _near_lane_y(lane_lines[2])
-          if y_in is not None and -1.5 <= y_in <= 4.0:
-            inside_clearance = y_in
-        elif curve_sign < 0.0 and float(lane_line_probs[1]) > 0.40:
-          y_in = _near_lane_y(lane_lines[1])
-          if y_in is not None and -4.0 <= y_in <= 1.5:
-            inside_clearance = -y_in
+        if curve_sign > 0.0:
+          in_prob = float(lane_line_probs[2])
+          w_in = float(np.interp(in_prob, [0.30, 0.55], [0.0, 1.0])) if math.isfinite(in_prob) else 0.0
+          if w_in > 0.0:
+            y_in = _near_lane_y(lane_lines[2])
+            if y_in is not None and -1.5 <= y_in <= 4.0:
+              inside_clearance = (1.0 - w_in) * inside_clearance + w_in * y_in
+        elif curve_sign < 0.0:
+          in_prob = float(lane_line_probs[1])
+          w_in = float(np.interp(in_prob, [0.30, 0.55], [0.0, 1.0])) if math.isfinite(in_prob) else 0.0
+          if w_in > 0.0:
+            y_in = _near_lane_y(lane_lines[1])
+            if y_in is not None and -4.0 <= y_in <= 1.5:
+              inside_clearance = (1.0 - w_in) * inside_clearance + w_in * (-y_in)
     except (TypeError, IndexError, ValueError):
       pass
     already_inside = (drift_metric < -max_inner_shift) or (inside_clearance < 1.25)

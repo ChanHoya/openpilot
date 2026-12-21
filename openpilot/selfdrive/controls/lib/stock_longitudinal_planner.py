@@ -45,6 +45,7 @@ CAMERA_BUMP_DESIRED_SOURCES = frozenset({
   "hda_bump",
   "school",
 })
+RAMP_DESIRED_SOURCES = frozenset({"hda_ramp"})
 
 
 def stock_should_stop(v_ego: float, a_target: float, *, v_ego_stopping: float = 0.3, radar_lead=None) -> bool:
@@ -81,17 +82,23 @@ def get_cruise_accel(v_cruise: float, v_ego: float, a_cruise_prev: float, a_targ
 
 
 def get_camera_bump_cruise_accel(v_cruise: float, v_ego: float, a_cruise_prev: float, a_target_prev: float, dt: float,
-                                 decel_rate: float, cam_cap_age: float) -> float:
+                                 decel_rate: float, cam_cap_age: float, pitch: float = 0.0) -> float:
   """Soft S-curve coast-first camera/bump deceleration onset that ramps smoothly to configured decel_rate."""
   v_err = v_cruise - v_ego
   if v_err >= 0.0:
     return get_cruise_accel(v_cruise, v_ego, a_cruise_prev, a_target_prev, dt, a_min=-decel_rate)
 
   overspeed = -v_err
-  p_gain = float(np.interp(overspeed, [0.0, 2.0, 4.5, 8.0], [0.55, 0.65, 0.80, 1.00]))
+  pitch_safe = float(pitch) if math.isfinite(float(pitch)) else 0.0
+  dh_w = float(np.clip(np.interp(-pitch_safe, [0.025, 0.08], [0.0, 1.0]), 0.0, 1.0)) if pitch_safe < -0.025 else 0.0
+  eff_decel_rate = min(2.0, decel_rate + 0.18 * dh_w)
+
+  p_gain = float(np.interp(overspeed, [0.0, 2.0, 4.5, 8.0], [0.55, 0.65, 0.80, 1.00])) * (1.0 + 0.20 * dh_w)
   urg = float(np.interp(overspeed, [4.5, 7.5], [0.0, 1.0]))
   onset_frac = max(urg, float(np.interp(cam_cap_age, [0.0, 0.6, 1.4], [0.35, 0.65, 1.0])))
-  a_min_eff = -min(decel_rate, max(0.40, decel_rate * onset_frac))
+  if dh_w > 0.0:
+    onset_frac = max(onset_frac, 0.35 + 0.30 * dh_w)
+  a_min_eff = -min(eff_decel_rate, max(0.40, eff_decel_rate * onset_frac))
 
   j_cruise = float(np.interp(v_ego, J_CRUISE_BP, J_CRUISE_VALS))
   j_down = j_cruise
@@ -103,8 +110,8 @@ def get_camera_bump_cruise_accel(v_cruise: float, v_ego: float, a_cruise_prev: f
   return float(np.clip(target_accel, min(a_cruise_prev, a_target_prev) - j_down * dt, a_cruise_prev + j_cruise * dt))
 
 
-def get_camera_bump_speed_cap_kph(sm, base_v_cruise_kph: float) -> tuple[float, bool, str]:
-  """Return (effective_v_cruise_kph, is_capped, source) applying only Korean camera/bump caps."""
+def get_camera_bump_speed_cap_kph(sm, base_v_cruise_kph: float, *, allow_hda_ramp: bool = False) -> tuple[float, bool, str]:
+  """Return (effective_v_cruise_kph, is_capped, source) applying Korean camera/bump caps (and optional hda_ramp)."""
   base = float(base_v_cruise_kph)
   try:
     carrot_man = get_carrot_man(sm)
@@ -114,9 +121,22 @@ def get_camera_bump_speed_cap_kph(sm, base_v_cruise_kph: float) -> tuple[float, 
     return base, False, ""
   source = str(getattr(carrot_man, "desiredSource", "") or "").strip()
   desired_kph = float(getattr(carrot_man, "desiredSpeed", 0.0) or 0.0)
-  if source in CAMERA_BUMP_DESIRED_SOURCES and 0.0 < desired_kph < base:
+  allowed = (source in CAMERA_BUMP_DESIRED_SOURCES) or (allow_hda_ramp and source in RAMP_DESIRED_SOURCES)
+  if allowed and 0.0 < desired_kph < base:
     return desired_kph, True, source
   return base, False, ""
+
+
+def _read_allow_hda_ramp(params: Params | None) -> bool:
+  if params is None:
+    return False
+  get_bool = getattr(params, "get_bool", None)
+  if callable(get_bool):
+    try:
+      return bool(get_bool("VehicleNaviRampCurveControl"))
+    except Exception:
+      return False
+  return False
 
 
 def _read_camera_bump_decel_rate(params: Params | None) -> float:
@@ -146,6 +166,18 @@ def _read_live_roll(sm) -> float:
 
 def _read_live_pitch(sm) -> float:
   try:
+    seen_ok = not hasattr(sm, "seen") or bool(sm.seen.get("carControl", False))
+    valid_ok = not hasattr(sm, "valid") or bool(sm.valid.get("carControl", False))
+    if seen_ok and valid_ok:
+      cc = sm["carControl"]
+      orient = getattr(cc, "orientationNED", None)
+      if orient is not None and len(orient) == 3:
+        pitch = float(orient[1])
+        if np.isfinite(pitch):
+          return pitch
+  except (KeyError, TypeError, AttributeError):
+    pass
+  try:
     seen_ok = not hasattr(sm, "seen") or bool(sm.seen.get("liveLocationKalman", False))
     valid_ok = not hasattr(sm, "valid") or bool(sm.valid.get("liveLocationKalman", False))
     if seen_ok and valid_ok:
@@ -159,6 +191,101 @@ def _read_live_pitch(sm) -> float:
   except (KeyError, TypeError, AttributeError):
     pass
   return 0.0
+
+
+class StockTrafficStateObserver:
+  """Pure visualization observer emitting HUD trafficState (0=off, 1=red, 2=green) with zero control impact."""
+
+  def __init__(self, dt: float = DT_MDL):
+    self.dt = max(1e-3, float(dt))
+    self.state = 0
+    self._red_on_t = 0.0
+    self._red_off_t = 0.0
+    self._green_t = 0.0
+    self._reached_slow = False
+
+  def reset(self) -> None:
+    self.state = 0
+    self._red_on_t = 0.0
+    self._red_off_t = 0.0
+    self._green_t = 0.0
+    self._reached_slow = False
+
+  def update(
+    self,
+    *,
+    source,
+    e2e_accel: float,
+    e2e_should_stop: bool,
+    v_ego: float,
+    output_a_target: float,
+    lead_status: bool,
+    d_rel: float,
+    camera_bump_capped: bool,
+    curve_offset: float,
+    lat_accel: float,
+    reset_state: bool = False,
+  ) -> int:
+    if reset_state:
+      self.reset()
+      return 0
+
+    non_signal = bool(
+      camera_bump_capped
+      or curve_offset <= -0.15
+      or lat_accel >= 0.80
+      or (lead_status and d_rel <= 12.0 and not (v_ego < 1.0 and e2e_should_stop))
+    )
+    e2e_red_cond = (
+      source in (LongitudinalPlanSource.e2e, "e2e")
+      and not non_signal
+      and (e2e_should_stop or (e2e_accel <= -0.65 and v_ego < 18.0))
+    )
+    hold_stopped = (v_ego < 0.5) and (e2e_should_stop or output_a_target < 0.05)
+
+    if self.state == 2:
+      self._green_t -= self.dt
+      if e2e_red_cond:
+        self._green_t = 0.0
+        self._red_on_t += self.dt
+        if self._red_on_t >= 0.25:
+          self.state = 1
+          self._red_off_t = 0.0
+          self._reached_slow = v_ego < 3.0
+      elif self._green_t <= 0.0:
+        self.state = 0
+      return self.state
+
+    if self.state == 1:
+      if v_ego < 3.0:
+        self._reached_slow = True
+      if self._reached_slow and not e2e_should_stop and e2e_accel >= 0.20:
+        self.state = 2
+        self._green_t = 2.0
+        self._red_on_t = 0.0
+        self._red_off_t = 0.0
+        self._reached_slow = False
+      elif e2e_red_cond or hold_stopped:
+        self._red_off_t = 0.0
+      else:
+        self._red_off_t += self.dt
+        if self._red_off_t >= 0.25:
+          self.state = 0
+          self._red_on_t = 0.0
+          self._red_off_t = 0.0
+          self._reached_slow = False
+      return self.state
+
+    # state == 0
+    if e2e_red_cond:
+      self._red_on_t += self.dt
+      if self._red_on_t >= 0.25:
+        self.state = 1
+        self._red_off_t = 0.0
+        self._reached_slow = v_ego < 3.0
+    else:
+      self._red_on_t = max(0.0, self._red_on_t - self.dt)
+    return self.state
 
 
 def _map_xstate(source, should_stop: bool) -> int:
@@ -183,6 +310,7 @@ class StockLongitudinalPlanner:
     self.accel_boost = AccelBoost(dt=dt)
     self.curve_speed = CurveSpeed(dt=dt)
     self.comfort_shaper = StockComfortShaper(dt=dt)
+    self.traffic_observer = StockTrafficStateObserver(dt=dt)
 
     self.v_desired_filter = FirstOrderFilter(init_v, 2.0, self.dt)
     self.a_cruise = float(init_a)
@@ -199,6 +327,7 @@ class StockLongitudinalPlanner:
 
     self._params = params if params is not None else Params()
     self._camera_bump_decel_rate = _read_camera_bump_decel_rate(self._params)
+    self._allow_hda_ramp = _read_allow_hda_ramp(self._params)
     self._param_refresh_t = 0.0
 
     self.v_desired_trajectory = np.zeros(CONTROL_N)
@@ -210,6 +339,7 @@ class StockLongitudinalPlanner:
     if self._param_refresh_t >= 1.0:
       self._param_refresh_t = 0.0
       self._camera_bump_decel_rate = _read_camera_bump_decel_rate(self._params)
+      self._allow_hda_ramp = _read_allow_hda_ramp(self._params)
 
     cs = sm["carState"]
     v_ego = float(cs.vEgo)
@@ -217,8 +347,10 @@ class StockLongitudinalPlanner:
     raw_v_cruise_kph = min(float(cs.vCruise), V_CRUISE_MAX)
     v_cruise_initialized = float(cs.vCruise) != V_CRUISE_UNSET
 
-    # Option B Hybrid: apply Carrot's speed camera / bump cap onto effective v_cruise
-    effective_v_cruise_kph, camera_bump_capped, cap_source = get_camera_bump_speed_cap_kph(sm, raw_v_cruise_kph)
+    # Option B Hybrid: apply Carrot's speed camera / bump cap (and optional hda_ramp) onto effective v_cruise
+    effective_v_cruise_kph, camera_bump_capped, cap_source = get_camera_bump_speed_cap_kph(
+      sm, raw_v_cruise_kph, allow_hda_ramp=self._allow_hda_ramp,
+    )
     self.camera_bump_capped = camera_bump_capped
     self.camera_bump_source = cap_source
     self.v_cruise_kph = effective_v_cruise_kph
@@ -249,6 +381,7 @@ class StockLongitudinalPlanner:
       self.accel_boost.reset()
       self.curve_speed.reset()
       self.comfort_shaper.reset(self.output_a_target)
+      self.traffic_observer.reset()
       self._cam_cap_age = 0.0
 
     self._cam_cap_age = (self._cam_cap_age + self.dt) if (camera_bump_capped and not reset_state) else 0.0
@@ -295,7 +428,7 @@ class StockLongitudinalPlanner:
     if camera_bump_capped and not bool(sm["controlsState"].forceDecel):
       self.a_cruise = get_camera_bump_cruise_accel(
         v_cruise, self.v_desired_filter.x, self.a_cruise, self.output_a_target,
-        self.dt, self._camera_bump_decel_rate, self._cam_cap_age,
+        self.dt, self._camera_bump_decel_rate, self._cam_cap_age, pitch=pitch,
       )
     else:
       self.a_cruise = get_cruise_accel(v_cruise, self.v_desired_filter.x, self.a_cruise, self.output_a_target, self.dt, a_cruise_min)
@@ -367,6 +500,19 @@ class StockLongitudinalPlanner:
       lane_change_active=lane_change_active,
     )
     self.output_a_target = float(np.clip(shaped.a_target, ACCEL_MIN, ACCEL_MAX))
+    self.traffic_observer.update(
+      source=self.mpc.source,
+      e2e_accel=float(model_v2.action.desiredAcceleration),
+      e2e_should_stop=output_should_stop_e2e,
+      v_ego=v_ego,
+      output_a_target=self.output_a_target,
+      lead_status=lead_status,
+      d_rel=d_rel,
+      camera_bump_capped=camera_bump_capped,
+      curve_offset=curve_offset,
+      lat_accel=abs(current_curvature) * (v_ego ** 2),
+      reset_state=reset_state,
+    )
 
     self.v_desired_filter.x = max(0.0, self.v_desired_filter.x + self.dt * (self.output_a_target + a_prev) / 2.0)
     self.output_v_target_now = float(v_ego)
@@ -403,7 +549,7 @@ class StockLongitudinalPlanner:
 
     lp.aChangeCost = float(self.mpc.a_change_cost)
     lp.xState = _map_xstate(self.mpc.source, self.output_should_stop)
-    lp.trafficState = 0
+    lp.trafficState = int(self.traffic_observer.state)
     lp.cruiseTarget = float(self.v_cruise_kph)
     lp.tFollow = float(self.mpc.t_follow)
     lp.desiredDistance = float(self.mpc.desired_distance)

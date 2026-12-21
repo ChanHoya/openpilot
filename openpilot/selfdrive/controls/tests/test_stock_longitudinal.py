@@ -491,3 +491,86 @@ def test_stock_comfort_shaper_close_lead_departure_not_bypassed():
   )
   assert r_close.a_target == pytest.approx(-1.60)
   assert r_close.shaped is False
+
+
+def test_stock_comfort_shaper_fast_release_limo_close_and_pitch():
+  from openpilot.selfdrive.controls.lib.stock_comfort_shaper import StockComfortShaper
+  from openpilot.selfdrive.controls.lib.stock_longitudinal_planner import get_camera_bump_cruise_accel
+
+  # 1) Fast brake release when lead cuts out (prev=-1.80 -> target=+0.10): 4.5 m/s^3 (0.225/tick)
+  sh = StockComfortShaper(dt=0.05)
+  sh.reset(-1.80)
+  r1 = sh.shape(a_raw=0.10, v_ego=8.0, lead_status=False)
+  assert r1.a_target == pytest.approx(-1.80 + 4.50 * 0.05, abs=1e-4)
+
+  # Single-step clamp at +0.05 when releasing from negative brake straight to strong positive accel
+  sh.reset(-0.18)
+  r_cross = sh.shape(a_raw=1.20, v_ego=8.0, lead_status=False)
+  assert r_cross.a_target <= 0.05 + 1e-6
+
+  # Downhill lead-following brake release stays gentle (<=1.4 m/s^3)
+  sh.reset(-1.20)
+  r_dh = sh.shape(a_raw=-0.20, v_ego=8.0, pitch=-0.06, lead_status=True, d_rel=12.0, v_rel=0.2, v_lead=8.2)
+  assert r_dh.a_target == pytest.approx(-1.20 + 1.40 * 0.05, abs=1e-4)
+
+  # 2) Close urban limousine stop (d=5.6m, v=1.6 m/s) now flares smoothly
+  sh.reset(-0.90)
+  r_limo2 = sh.shape(a_raw=-0.90, v_ego=1.6, pitch=0.0, lead_status=True, d_rel=5.6, v_rel=-0.3, v_lead=1.3, a_lead=0.0)
+  assert r_limo2.stop_flared is True
+  assert r_limo2.a_target > -0.90
+
+  # 3) Pitch feedforward is 0 on flat roads, boosts uphill departure (>2.5%) & downhill camera decel (<-2.5%)
+  sh_flat = StockComfortShaper(dt=0.05)
+  sh_up = StockComfortShaper(dt=0.05)
+  sh_flat.reset(0.40)
+  sh_up.reset(0.40)
+  r_flat = sh_flat.shape(a_raw=0.50, v_ego=2.0, pitch=0.01, lead_status=False)
+  r_up = sh_up.shape(a_raw=0.50, v_ego=2.0, pitch=0.06, lead_status=False)
+  assert r_up.a_target > r_flat.a_target
+
+  a_cam_flat = get_camera_bump_cruise_accel(27.0, 30.0, 0.0, 0.0, 0.05, 1.20, 0.0, pitch=0.0)
+  a_cam_dh = get_camera_bump_cruise_accel(27.0, 30.0, 0.0, 0.0, 0.05, 1.20, 0.0, pitch=-0.06)
+  assert a_cam_dh <= a_cam_flat
+  # Over 2.0s, downhill reaches stronger decel ceiling than flat once past jerk-limited ramp
+  af = ad = 0.0
+  for i in range(40):
+    af = get_camera_bump_cruise_accel(27.0, 30.0, af, af, 0.05, 1.20, i * 0.05, pitch=0.0)
+    ad = get_camera_bump_cruise_accel(27.0, 30.0, ad, ad, 0.05, 1.20, i * 0.05, pitch=-0.06)
+  assert ad < af
+
+
+def test_stock_traffic_state_observer_and_hda_ramp_gate():
+  from openpilot.selfdrive.controls.lib.stock_longitudinal_planner import StockTrafficStateObserver
+
+  obs = StockTrafficStateObserver(dt=0.05)
+  # Non-signal guards suppress red state
+  for _ in range(10):
+    assert obs.update(
+      source="e2e", e2e_accel=-1.0, e2e_should_stop=False, v_ego=10.0, output_a_target=-1.0,
+      lead_status=False, d_rel=999.0, camera_bump_capped=True, curve_offset=0.0, lat_accel=0.0,
+    ) == 0
+
+  # Genuine E2E stop latches state=1 after 0.25s debounce, then transitions to green=2 on clear
+  for _ in range(6):
+    st = obs.update(
+      source="e2e", e2e_accel=-0.9, e2e_should_stop=True, v_ego=2.0, output_a_target=-0.9,
+      lead_status=False, d_rel=999.0, camera_bump_capped=False, curve_offset=0.0, lat_accel=0.0,
+    )
+  assert st == 1
+  st_green = obs.update(
+    source="e2e", e2e_accel=0.4, e2e_should_stop=False, v_ego=0.2, output_a_target=0.2,
+    lead_status=False, d_rel=999.0, camera_bump_capped=False, curve_offset=0.0, lat_accel=0.0,
+  )
+  assert st_green == 2
+  # Green pulse expires after 2.0s back to 0
+  for _ in range(42):
+    st_after = obs.update(
+      source="e2e", e2e_accel=0.4, e2e_should_stop=False, v_ego=3.0, output_a_target=0.4,
+      lead_status=False, d_rel=999.0, camera_bump_capped=False, curve_offset=0.0, lat_accel=0.0,
+    )
+  assert st_after == 0
+
+  # hda_ramp gate respects allow_hda_ramp
+  sm_ramp = _make_sm(v_ego=25.0, v_cruise=100.0, carrot_man=NS(desiredSpeed=65, desiredSource="hda_ramp"))
+  assert get_camera_bump_speed_cap_kph(sm_ramp, 100.0, allow_hda_ramp=False) == (100.0, False, "")
+  assert get_camera_bump_speed_cap_kph(sm_ramp, 100.0, allow_hda_ramp=True) == (65.0, True, "hda_ramp")

@@ -132,7 +132,7 @@ def get_lat_smooth_seconds_dynamic(model_output: dict[str, np.ndarray],
 def get_action_from_model(model_output: dict[str, np.ndarray], prev_action: log.ModelDataV2.Action,
                           lat_action_t: float, long_action_t: float, v_ego: float, lat_smooth_seconds: float, vEgoStopping: float,
                           curve_inner_bias: float = 0.0, desire: int = 0, lane_change_prob: float = 0.0,
-                          laneless_center_adjust: float = 0.0) -> log.ModelDataV2.Action:
+                          laneless_center_adjust: float = 0.0, assist_state: dict | None = None) -> log.ModelDataV2.Action:
   plan = model_output['plan'][0]
   desired_accel, should_stop, _, desired_velocity_now = get_accel_from_plan(plan[:,Plan.VELOCITY][:,0],
                                                    plan[:,Plan.ACCELERATION][:,0],
@@ -164,6 +164,7 @@ def get_action_from_model(model_output: dict[str, np.ndarray], prev_action: log.
     desired_curvature = model_output['action'][0, 0] / (v_curv ** 2)
     #should_stop = (v_ego < 0.3 and desired_accel < 0.1)
 
+  raw_base_curvature = desired_curvature
   lane_lines = None
   lane_line_probs = None
   if curve_inner_bias > 0.0 or laneless_center_adjust > 0.0:
@@ -194,6 +195,13 @@ def get_action_from_model(model_output: dict[str, np.ndarray], prev_action: log.
       desire=desire,
       lane_change_prob=lane_change_prob,
     )
+  if assist_state is not None:
+    raw_assist_delta = float(desired_curvature - raw_base_curvature)
+    prev_delta = float(assist_state.get("delta", 0.0))
+    assist_tau = 0.28 if abs(raw_assist_delta) < abs(prev_delta) * 0.5 else 0.20
+    filtered_delta = float(smooth_value(raw_assist_delta, prev_delta, assist_tau))
+    assist_state["delta"] = filtered_delta
+    desired_curvature = float(raw_base_curvature + filtered_delta)
   desired_accel = smooth_value(desired_accel, prev_action.desiredAcceleration, LONG_SMOOTH_SECONDS)
   desired_velocity_now = smooth_value(desired_velocity_now, prev_action.desiredVelocity, LONG_SMOOTH_SECONDS)
 
@@ -555,6 +563,7 @@ def main(demo=False):
   lat_smooth_seconds = LAT_SMOOTH_SECONDS
   curve_inner_bias = read_curve_inner_bias(params)
   laneless_center_adjust = read_laneless_center_adjust(params)
+  lat_assist_state = {"delta": 0.0}
   vEgoStopping = get_stopping_speed(params)
   camera_yaw_trim_deg = params.get_float("CameraYawTrimDeg") * 0.01
   lat_delay_dynamic = lat_smooth_seconds
@@ -719,6 +728,7 @@ def main(demo=False):
 
       if not sm['carControl'].latActive and sm.valid['controlsState']:
         prev_action.desiredCurvature = sm['controlsState'].curvature
+        lat_assist_state["delta"] = 0.0
 
       action = get_action_from_model(
         model_output,
@@ -732,6 +742,7 @@ def main(demo=False):
         desire=desire,
         lane_change_prob=lane_change_prob_act,
         laneless_center_adjust=laneless_center_adjust,
+        assist_state=lat_assist_state,
       )
       if parallax_enabled:
         parallax.publish(model_output, action, px_mode, sm, meta_main, meta_extra, px_calibrated, inference_started)

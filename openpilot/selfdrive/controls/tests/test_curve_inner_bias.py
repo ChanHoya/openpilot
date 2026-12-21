@@ -430,3 +430,77 @@ def test_default_bias_10_meaningful_entry_lead_and_outer_drift_recovery():
   assert (c_outer - base_curv) > (c_center - base_curv)
 
 
+def test_lane_center_continuous_across_035_boundary_and_assist_fade():
+  from openpilot.selfdrive.controls.lib.drive_helpers import _lane_center_and_width
+
+  n = ModelConstants.IDX_N
+  lines = np.zeros((4, n), dtype=float)
+  # Asymmetric lane lines (left=-2.00, right=+0.82 => width=2.82, both_center=-0.59, left_single=-0.40, right_single=-0.78)
+  lines[1, :] = -2.00
+  lines[2, :] = 0.82
+
+  # Step gently across the old 0.35 hard binary cutoff — no discontinuous jump!
+  prev_yc = None
+  for p_l in (0.38, 0.36, 0.34, 0.32):
+    res = _lane_center_and_width(lines, np.array([0.0, p_l, 0.45, 0.0]))
+    assert res is not None
+    yc, _, _ = res
+    if prev_yc is not None:
+      assert abs(yc - prev_yc) < 0.05
+    prev_yc = yc
+
+  # Both <= 0.25 still returns None
+  assert _lane_center_and_width(lines, np.array([0.0, 0.25, 0.20, 0.0])) is None
+
+  # Verify assist_state low-pass fade-out when lane disappears (via AST import of get_action_from_model)
+  modeld_path = Path(__file__).parents[2] / "modeld/modeld.py"
+  helpers_path = Path(__file__).parents[1] / "lib/drive_helpers.py"
+  ns = {
+    "os": __import__("os"), "math": math, "np": np,
+    "ModelConstants": ModelConstants, "Plan": Plan,
+    "log": NS(ModelDataV2=NS(Action=NS)),
+    "DT_MDL": 0.05, "LONG_SMOOTH_SECONDS": 0.3,
+    "MIN_LAT_CONTROL_SPEED": 0.3, "MIN_SPEED": 1.0,
+  }
+  needed = {
+    "CURVE_INNER_BIAS_KEY", "CURVE_INNER_BIAS_DEFAULT",
+    "get_accel_from_plan", "smooth_value", "curv_from_psis", "get_curvature_from_plan",
+    "read_curve_inner_bias", "_preview_curvature_from_plan", "_near_lane_y", "_lane_center_and_width",
+    "compute_curve_entry_smooth_factor", "compute_curve_inner_curvature_assist",
+    "get_lat_smooth_seconds_dynamic", "get_action_from_model",
+  }
+  for src in (helpers_path, modeld_path):
+    tree = ast.parse(src.read_text(encoding="utf-8"))
+    body = [
+      node for node in tree.body
+      if (isinstance(node, ast.FunctionDef) and node.name in needed) or
+      (isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id in needed for t in node.targets))
+    ]
+    exec(compile(ast.Module(body=body, type_ignores=[]), str(src), "exec"), ns)
+
+  v_ego = 16.0
+  yaws, yaw_rates, _ = _make_trajectory(0.005, 0.011, v_ego)
+  plan = np.zeros((1, ModelConstants.IDX_N, ModelConstants.PLAN_WIDTH))
+  plan[0, :, Plan.VELOCITY][:, 0] = v_ego
+  plan[0, :, Plan.T_FROM_CURRENT_EULER][:, 2] = yaws
+  plan[0, :, Plan.ORIENTATION_RATE][:, 2] = yaw_rates
+  lane_lines = np.zeros((1, 4, ModelConstants.IDX_N, 2), dtype=float)
+  lane_lines[0, 1, :, 0] = -1.30
+  lane_lines[0, 2, :, 0] = 1.90
+  probs_on = np.zeros((1, 8), dtype=float)
+  probs_on[0, 1::2] = [0.0, 0.9, 0.9, 0.0]
+  probs_off = np.zeros((1, 8), dtype=float)
+
+  assist_state = {"delta": 0.0}
+  prev = NS(desiredCurvature=0.005, desiredAcceleration=0.0, desiredVelocity=v_ego)
+  out_on = {"plan": plan, "lane_lines": lane_lines, "lane_lines_prob": probs_on}
+  out_off = {"plan": plan, "lane_lines": lane_lines, "lane_lines_prob": probs_off}
+  for _ in range(15):
+    ns["get_action_from_model"](out_on, prev, 0.3, 0.4, v_ego, 0.0, 0.05, curve_inner_bias=20.0, assist_state=assist_state)
+  peak_delta = assist_state["delta"]
+  assert peak_delta > 0.0005
+  # On lane dropout, assist delta decays smoothly instead of vanishing in 1 frame
+  ns["get_action_from_model"](out_off, prev, 0.3, 0.4, v_ego, 0.0, 0.05, curve_inner_bias=20.0, assist_state=assist_state)
+  assert 0.5 * peak_delta < assist_state["delta"] < peak_delta
+
+

@@ -655,3 +655,18 @@ def test_stock_comfort_shaper_far_lead_kinematic_envelope_and_emergency():
   )
   assert r3.a_target == pytest.approx(-3.52)
   assert r3.shaped is False
+
+  # 4) Sudden raw lead brake after steady coasting (lagged a_lead_f near 0): must bypass immediately!
+  sh4 = StockComfortShaper(dt=0.05)
+  sh4.reset(0.0)
+  for _ in range(10):
+    sh4.shape(
+      a_raw=-0.2, v_ego=109.4 / 3.6, lead_status=True, lead_radar=True,
+      d_rel=74.0, v_rel=-4.0, v_lead=95.0 / 3.6, a_lead=0.0, t_follow=1.05,
+    )
+  r4 = sh4.shape(
+    a_raw=-2.50, v_ego=109.4 / 3.6, lead_status=True, lead_radar=True,
+    d_rel=73.0, v_rel=-10.3, v_lead=72.4 / 3.6, a_lead=-1.8, t_follow=1.05,
+  )
+  assert r4.a_target == pytest.approx(-2.50)
+  assert r4.shaped is False

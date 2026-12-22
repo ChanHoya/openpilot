@@ -152,7 +152,7 @@ def test_stock_mpc_vision_radar_fusion_fallback_and_dual_leads():
   assert solver.params[0][6] == COMFORT_BRAKE
   assert solver.params[0][7] == STOP_DISTANCE
 
-  # 4) All 4 personalities including Carrot's moreRelaxed stay exception-free
+  # 4) All 4 personalities including Carrot's moreRelaxed stay exception-free and strictly ordered
   for p in (
     log.LongitudinalPersonality.aggressive,
     log.LongitudinalPersonality.standard,
@@ -160,7 +160,13 @@ def test_stock_mpc_vision_radar_fusion_fallback_and_dual_leads():
     log.LongitudinalPersonality.moreRelaxed,
   ):
     assert get_jerk_factor(p) > 0.0
-    assert get_T_FOLLOW(p) >= 1.25
+    assert get_T_FOLLOW(p) >= 1.05
+  assert (
+    get_T_FOLLOW(log.LongitudinalPersonality.aggressive)
+    < get_T_FOLLOW(log.LongitudinalPersonality.standard)
+    < get_T_FOLLOW(log.LongitudinalPersonality.relaxed)
+    < get_T_FOLLOW(log.LongitudinalPersonality.moreRelaxed)
+  )
 
 
 def test_stock_accel_boost_and_curve_speed():
@@ -574,3 +580,78 @@ def test_stock_traffic_state_observer_and_hda_ramp_gate():
   sm_ramp = _make_sm(v_ego=25.0, v_cruise=100.0, carrot_man=NS(desiredSpeed=65, desiredSource="hda_ramp"))
   assert get_camera_bump_speed_cap_kph(sm_ramp, 100.0, allow_hda_ramp=False) == (100.0, False, "")
   assert get_camera_bump_speed_cap_kph(sm_ramp, 100.0, allow_hda_ramp=True) == (65.0, True, "hda_ramp")
+
+
+def test_stock_accel_boost_highway_gap_close_and_section_below_cap():
+  # 1) Highway lead beyond desired_follow_dist + 4m triggers gentle gap-closing boost
+  boost = AccelBoost(dt=0.05)
+  mv2_flat = _fake_model_v2(v_x=26.0, plan_end_x=260.0)
+  sm_wide = _make_sm(
+    v_ego=26.0, v_cruise=120.0, personality=log.LongitudinalPersonality.aggressive, model_v2=mv2_flat,
+    lead0=_fake_radar_lead(status=True, d_rel=50.0, v_lead=27.0, a_lead=0.1),
+  )
+  out = 0.05
+  for _ in range(40):
+    out = boost.update(sm_wide, 0.05, curve_offset=0.0, camera_bump_capped=False, v_cruise=33.3, desired_follow_dist=33.0)
+  assert out > 0.25
+
+  # Within desired_follow_dist + 4m -> no extra gap-close boost
+  boost.reset()
+  sm_close = _make_sm(
+    v_ego=26.0, v_cruise=120.0, personality=log.LongitudinalPersonality.aggressive, model_v2=mv2_flat,
+    lead0=_fake_radar_lead(status=True, d_rel=35.0, v_lead=26.0, a_lead=0.0),
+  )
+  out_close = boost.update(sm_close, 0.05, curve_offset=0.0, camera_bump_capped=False, v_cruise=33.3, desired_follow_dist=33.0)
+  assert out_close == pytest.approx(0.05, abs=0.05)
+
+  # 2) Section cap at 129 kph does NOT kill boost when cruising at 98 kph (31 kph below cap)
+  solver = FakeAcadosSolver()
+  mpc = StockLongitudinalMpc(solver=solver)
+  cp = car.CarParams.new_message(openpilotLongitudinalControl=True, longitudinalActuatorDelay=0.15)
+  planner = StockLongitudinalPlanner(cp, init_v=27.2, mpc=mpc, params=NS(get_int=lambda _k: 120))
+  sm_sec = _make_sm(
+    v_ego=27.2, v_cruise=140.0, personality=log.LongitudinalPersonality.aggressive,
+    model_v2=_fake_model_v2(v_x=27.2, plan_end_x=272.0, action_accel=0.05),
+    carrot_man=NS(desiredSpeed=129, desiredSource="hda_section"),
+    lead0=_fake_radar_lead(status=True, d_rel=55.0, v_lead=28.5, a_lead=0.1),
+  )
+  for _ in range(30):
+    planner.update(sm_sec)
+  assert planner.camera_bump_capped is True
+  assert planner.v_cruise_kph == 129.0
+  # Far below cap -> boost remains active rather than flat 0.05
+  assert planner.accel_boost.cruise_bias_filter.x > 0.15
+
+
+def test_stock_comfort_shaper_far_lead_kinematic_envelope_and_emergency():
+  from openpilot.selfdrive.controls.lib.stock_comfort_shaper import StockComfortShaper
+
+  # 1) Far stable lead (100m, 131 kph vs 105 kph, aLead=-0.08): -1.62 softened cleanly toward ~ -0.78
+  sh1 = StockComfortShaper(dt=0.05)
+  sh1.reset(0.0)
+  for _ in range(25):
+    r1 = sh1.shape(
+      a_raw=-1.62, v_ego=131.1 / 3.6, lead_status=True, lead_radar=True,
+      d_rel=100.1, v_rel=-7.2, v_lead=105.2 / 3.6, a_lead=-0.08, t_follow=1.05,
+    )
+  assert -1.00 <= r1.a_target <= -0.55
+
+  # 2) Far stable lead (77m, 118 kph vs 86 kph, aLead=-0.13): -2.32 softened instead of slamming -2.32
+  sh2 = StockComfortShaper(dt=0.05)
+  sh2.reset(0.0)
+  for _ in range(30):
+    r2 = sh2.shape(
+      a_raw=-2.32, v_ego=118.0 / 3.6, lead_status=True, lead_radar=True,
+      d_rel=77.2, v_rel=-8.8, v_lead=86.4 / 3.6, a_lead=-0.13, t_follow=1.05,
+    )
+  assert -1.65 <= r2.a_target <= -1.05
+
+  # 3) Hard-braking lead at 65m (aLead=-2.37, aRaw=-3.52): instant full emergency bypass!
+  sh3 = StockComfortShaper(dt=0.05)
+  sh3.reset(0.0)
+  r3 = sh3.shape(
+    a_raw=-3.52, v_ego=100.5 / 3.6, lead_status=True, lead_radar=True,
+    d_rel=65.5, v_rel=-9.4, v_lead=67.2 / 3.6, a_lead=-2.37, t_follow=1.05,
+  )
+  assert r3.a_target == pytest.approx(-3.52)
+  assert r3.shaped is False

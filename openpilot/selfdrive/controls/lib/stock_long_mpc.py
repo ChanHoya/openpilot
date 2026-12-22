@@ -62,7 +62,7 @@ def _personality_key(personality) -> int:
 def get_jerk_factor(personality=log.LongitudinalPersonality.standard) -> float:
   key = _personality_key(personality)
   if key == int(log.LongitudinalPersonality.aggressive):
-    return 0.5
+    return 0.70
   if key in (
     int(log.LongitudinalPersonality.standard),
     int(log.LongitudinalPersonality.relaxed),
@@ -75,12 +75,14 @@ def get_jerk_factor(personality=log.LongitudinalPersonality.standard) -> float:
 def get_T_FOLLOW(personality=log.LongitudinalPersonality.standard) -> float:
   key = _personality_key(personality)
   if key == int(log.LongitudinalPersonality.aggressive):
-    return 1.25
-  if key in (int(log.LongitudinalPersonality.standard), int(log.LongitudinalPersonality.relaxed)):
-    return 1.45
+    return 1.05
+  if key == int(log.LongitudinalPersonality.standard):
+    return 1.30
+  if key == int(log.LongitudinalPersonality.relaxed):
+    return 1.50
   if key == int(log.LongitudinalPersonality.moreRelaxed):
     return 1.75
-  return 1.45
+  return 1.30
 
 
 def get_stopped_equivalence_factor(v_lead, brake: float = COMFORT_BRAKE):

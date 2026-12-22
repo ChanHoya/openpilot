@@ -434,13 +434,15 @@ class StockLongitudinalPlanner:
       self.a_cruise = get_cruise_accel(v_cruise, self.v_desired_filter.x, self.a_cruise, self.output_a_target, self.dt, a_cruise_min)
     cruise_should_stop = stock_should_stop(v_ego, self.a_cruise, v_ego_stopping=v_ego_stopping)
 
+    camera_bump_suppress_boost = bool(camera_bump_capped and (v_ego >= v_cruise - 2.5))
     output_a_target_e2e = self.accel_boost.update(
       sm,
       output_a_target_e2e_raw,
       curve_offset,
-      camera_bump_capped=camera_bump_capped,
+      camera_bump_capped=camera_bump_suppress_boost,
       v_cruise=v_cruise,
       should_stop_e2e=output_should_stop_e2e,
+      desired_follow_dist=float(self.mpc.desired_distance),
     )
 
     candidates = [

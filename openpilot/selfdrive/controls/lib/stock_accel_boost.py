@@ -57,7 +57,7 @@ class AccelBoost:
 
   def update(self, sm, output_a_target_e2e: float, curve_offset: float, *,
              camera_bump_capped: bool = False, v_cruise: float | None = None,
-             should_stop_e2e: bool = False) -> float:
+             should_stop_e2e: bool = False, desired_follow_dist: float | None = None) -> float:
     personality = sm['selfdriveState'].personality
     bias, gain = get_accel_boost(personality)
     pos = sm['modelV2'].position
@@ -78,14 +78,25 @@ class AccelBoost:
     cruise_target_bias = 0.0
     radar_state = sm["radarState"] if "radarState" in sm else None
     lead_one = getattr(radar_state, "leadOne", None) if radar_state is not None else None
-    clear_lead = (lead_one is None) or (not bool(getattr(lead_one, "status", False))) or (float(getattr(lead_one, "dRel", 999.0)) > 55.0)
+    lead_active = (lead_one is not None) and bool(getattr(lead_one, "status", False))
+    d_rel_lead = float(getattr(lead_one, "dRel", 999.0)) if lead_active else 999.0
+    clear_lead = (not lead_active) or (d_rel_lead > 55.0)
     if (v_cruise is not None and math.isfinite(v_cruise) and (v_cruise - v_ego) > 1.2
         and curve_offset == 0.0 and not camera_bump_capped and not should_stop_e2e
-        and v_ego > 3.0 and output_a_target_e2e > -0.15
-        and self.plan_ahead_filter.x >= -0.8 and clear_lead):
+        and v_ego > 3.0 and output_a_target_e2e > -0.15):
       gap_scale = float(np.interp(v_cruise - v_ego, [1.2, 5.0], [0.0, 1.0]))
       e2e_scale = float(np.interp(output_a_target_e2e, [-0.15, 0.05], [0.0, 1.0]))
-      cruise_target_bias = get_open_road_cruise_bias(personality) * gap_scale * e2e_scale
+      if self.plan_ahead_filter.x >= -0.8 and clear_lead:
+        cruise_target_bias = get_open_road_cruise_bias(personality) * gap_scale * e2e_scale
+      if lead_active and desired_follow_dist is not None and v_ego >= 14.0:
+        v_lead = float(getattr(lead_one, "vLead", v_ego))
+        v_rel = float(getattr(lead_one, "vRel", v_lead - v_ego))
+        a_lead = float(getattr(lead_one, "aLeadK", 0.0))
+        if d_rel_lead > float(desired_follow_dist) + 4.0 and v_rel >= -0.8 and a_lead >= -0.35:
+          excess_gap = d_rel_lead - (float(desired_follow_dist) + 4.0)
+          follow_gap_scale = float(np.interp(excess_gap, [0.0, 12.0], [0.0, 1.0]))
+          gap_close_bias = get_open_road_cruise_bias(personality) * 0.85 * follow_gap_scale * gap_scale * e2e_scale
+          cruise_target_bias = max(cruise_target_bias, gap_close_bias)
     self.cruise_bias_filter.x = min(self.cruise_bias_filter.x, cruise_target_bias)
     self.cruise_bias_filter.update(cruise_target_bias)
 

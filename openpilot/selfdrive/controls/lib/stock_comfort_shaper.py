@@ -131,9 +131,24 @@ class StockComfortShaper:
       ttc = 999.0
       a_kin = 0.0
 
-    hard_emergency = bool(fcw or should_stop or a_in < -2.30 or (lead_status and ttc < 2.2))
+    far_stable_lead = bool(
+      lead_status and not fcw and not should_stop
+      and v_kph >= 65.0 and d_safe >= 55.0 and v_lead_safe >= 10.0
+      and ttc >= 5.5 and a_lead_f > -1.8
+    )
+    far_soft_exempt = bool(
+      far_stable_lead and d_safe >= 65.0 and ttc >= 6.5
+      and v_lead_safe >= 12.0 and a_lead_f > -1.0
+    )
+    hard_emergency = bool(
+      fcw or should_stop or (a_in < -2.30 and not far_soft_exempt)
+      or (lead_status and ttc < 2.2)
+    )
     close_braking = bool(lead_status and d_gap < 2.5 and (a_in < -0.20 or v_rel_safe < -0.30))
-    is_urgent = bool(fcw or should_stop or a_in < -1.85 or close_braking or (lead_status and ttc < 3.0))
+    is_urgent = bool(
+      fcw or should_stop or (a_in < -1.85 and not far_soft_exempt)
+      or close_braking or (lead_status and ttc < 3.0)
+    )
 
     if hard_emergency:
       self.prev_a = a_in
@@ -177,6 +192,19 @@ class StockComfortShaper:
         if target < acq_floor:
           target = acq_floor
           shaped = True
+
+    # 2c) Far-lead kinematic deceleration envelope (prevents over-braking at 55-110m on stable closing leads)
+    if far_stable_lead and target < -0.45 and v_rel_safe < -0.5:
+      d_close_avail = max(8.0, d_safe - (v_lead_safe * t_follow_safe + stop_dist_safe))
+      a_kin_match = -(v_rel_safe ** 2) / (2.0 * d_close_avail)
+      far_floor = max(-1.60, min(a_kin_match * 1.35 + 0.55 * min(0.0, a_lead_f) - 0.20, -0.45))
+      w_d = float(np.clip(np.interp(d_safe, [55.0, 75.0], [0.0, 1.0]), 0.0, 1.0))
+      w_ttc = float(np.clip(np.interp(ttc, [5.5, 8.0], [0.0, 1.0]), 0.0, 1.0))
+      w_lead = float(np.clip(np.interp(-a_lead_f, [1.0, 1.8], [1.0, 0.0]), 0.0, 1.0))
+      eff_w = w_d * w_ttc * w_lead
+      if eff_w > 0.0 and target < far_floor:
+        target = target + eff_w * (far_floor - target)
+        shaped = True
 
     # 3) Final-stop comfort flare ("limousine stop", #3c)
     if (lead_status and not fcw and not should_stop and ttc >= 2.5
@@ -260,6 +288,8 @@ class StockComfortShaper:
         if (prev_before <= 0.05 and lead_status and self.lead_age < 0.7
             and d_gap > 8.0 and ttc >= 5.0 and a_kin > -0.85 and a_lead_f > -1.0):
           max_down = min(max_down, 1.20)
+        if far_stable_lead and d_safe >= 65.0 and ttc >= 7.0 and a_lead_f > -1.0:
+          max_down = min(max_down, 1.15)
         new_t = max(target, prev_before - max_down * self.dt)
         if new_t != target:
           target = new_t

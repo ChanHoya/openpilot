@@ -504,3 +504,21 @@ def test_lane_center_continuous_across_035_boundary_and_assist_fade():
   assert 0.5 * peak_delta < assist_state["delta"] < peak_delta
 
 
+def test_seg15_sustained_right_curve_inner_line_relief():
+  # Seg 15 shape: sustained right-hand curve (R=+0.93m, L=-2.45m, width=3.38m, y_center=-0.76m)
+  v_ego = 11.4
+  base = 0.015
+  yaws, rates, t_idxs = _make_trajectory(base, 0.0145, v_ego)
+  n = ModelConstants.IDX_N
+  lines = np.zeros((4, n), dtype=float)
+  lines[1, :] = -2.45
+  lines[2, :] = 0.93
+  probs = np.array([0.0, 0.9, 0.9, 0.0])
+  curv = compute_curve_inner_curvature_assist(
+    base, yaws, rates, t_idxs, v_ego, 0.3, 10.0,
+    lane_lines=lines, lane_line_probs=probs,
+  )
+  assert curv < base
+  assert abs(curv - base) <= 0.25 * abs(base)
+
+

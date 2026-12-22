@@ -419,7 +419,7 @@ def compute_curve_inner_curvature_assist(base_curvature, yaws, yaw_rates, t_idxs
   if lane_est is not None:
     y_center, lane_width, lane_conf = lane_est
     drift_metric = curve_sign * y_center
-    max_inner_shift = min((0.07 * ramp + 0.18 * bias_strength) * curve_activity * speed_damping * high_curv_taper, max(0.0, 0.5 * lane_width - 1.25))
+    max_inner_shift = min((0.07 * ramp + 0.18 * bias_strength) * curve_activity * speed_damping * high_curv_taper, max(0.0, 0.5 * lane_width - 1.32))
     inside_clearance = 0.5 * lane_width + drift_metric
     try:
       if lane_lines is not None and lane_line_probs is not None and len(lane_lines) >= 3 and len(lane_line_probs) >= 3:
@@ -439,7 +439,7 @@ def compute_curve_inner_curvature_assist(base_curvature, yaws, yaw_rates, t_idxs
               inside_clearance = (1.0 - w_in) * inside_clearance + w_in * (-y_in)
     except (TypeError, IndexError, ValueError):
       pass
-    already_inside = (drift_metric < -max_inner_shift) or (inside_clearance < 1.25)
+    already_inside = (drift_metric < -max_inner_shift) or (inside_clearance < 1.30)
 
   # 1. Curve-entry preview lead: advance steering as curvature builds ahead in same direction
   delta_kappa_lead = 0.0
@@ -456,7 +456,7 @@ def compute_curve_inner_curvature_assist(base_curvature, yaws, yaw_rates, t_idxs
     pure_pursuit_curv = (2.0 * target_y) / (lookahead_dist ** 2)
 
     inner_overshoot = max(0.0, -drift_metric - max_inner_shift)
-    line_intrusion = max(0.0, 0.95 - inside_clearance)
+    line_intrusion = max(0.0, 1.12 - inside_clearance)
     if drift_metric > 0.02 and line_intrusion <= 0.0:
       # Drifting toward outside of curve: corrective recovery (tapered on tight high-curvature turns)
       is_outer_drift = True
@@ -465,8 +465,8 @@ def compute_curve_inner_curvature_assist(base_curvature, yaws, yaw_rates, t_idxs
     elif drift_metric < -max_inner_shift or line_intrusion > 0.0:
       # Gently ease outward when inside target, escalating progressively only near the inside line
       intrusion_blend = max(
-        float(np.interp(line_intrusion, [0.0, 0.50], [0.0, 1.0])),
-        float(np.interp(inner_overshoot, [0.45, 1.15], [0.0, 1.0])),
+        float(np.interp(line_intrusion, [0.0, 0.45], [0.0, 1.0])),
+        float(np.interp(inner_overshoot, [0.35, 0.95], [0.0, 1.0])),
       )
       inner_gain = float(np.interp(intrusion_blend, [0.0, 1.0], [0.16, 0.95]))
       delta_kappa_lane = lane_conf * max(ramp, intrusion_blend) * inner_gain * pure_pursuit_curv
@@ -491,7 +491,7 @@ def compute_curve_inner_curvature_assist(base_curvature, yaws, yaw_rates, t_idxs
     raw_delta *= tightening_damp
   # Never let outward inside-line correction collapse or reverse the curve mid-turn
   if (raw_delta * curve_sign) < 0.0 and abs(base) > 0.004:
-    max_outward_frac = float(np.interp(intrusion_blend, [0.0, 1.0], [0.15, 0.38]))
+    max_outward_frac = float(np.interp(intrusion_blend, [0.0, 0.75, 1.0], [0.15, 0.25, 0.38]))
     max_delta = min(max_delta, max_outward_frac * abs(base))
   delta_kappa = float(np.clip(raw_delta, -max_delta, max_delta))
   return float(base + delta_kappa)

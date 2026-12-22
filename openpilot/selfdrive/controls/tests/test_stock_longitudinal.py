@@ -186,12 +186,14 @@ def test_stock_accel_boost_and_curve_speed():
   cs = CurveSpeed(dt=0.05)
   mv2_curve = _fake_model_v2(v_x=25.0, yaw_rate=0.14)  # 3.5 m/s^2 >= 1.95
   off1 = cs.update(mv2_curve, roll=0.0)
-  assert -0.050 <= off1 <= -0.035
+  assert -0.080 <= off1 <= -0.050
   mv2_straight = _fake_model_v2(v_x=25.0, yaw_rate=0.0)
   off2 = cs.update(mv2_straight, roll=0.0)
   assert off1 < off2 <= 0.0
   off3 = cs.update(mv2_straight, roll=0.0)
-  assert off3 == pytest.approx(0.0)
+  assert off2 < off3 <= 0.0
+  off4 = cs.update(mv2_straight, roll=0.0)
+  assert off4 == pytest.approx(0.0)
 
   # Curve exit ramp holds AccelBoost at 0 right after curve_offset releases, then ramps smoothly back up
   boost.reset()
@@ -670,3 +672,66 @@ def test_stock_comfort_shaper_far_lead_kinematic_envelope_and_emergency():
   )
   assert r4.a_target == pytest.approx(-2.50)
   assert r4.shaped is False
+
+
+def test_stock_op10_20261223_blinker_stop_ramp_curve_and_urban_tfollow():
+  from openpilot.selfdrive.controls.lib.stock_comfort_shaper import StockComfortShaper
+  from openpilot.selfdrive.controls.lib.stock_longitudinal_planner import stock_should_stop
+
+  # 1) Blinker-on with lc=off (seg 4 t=245.54) must NOT freeze braking at -0.25
+  sh = StockComfortShaper(dt=0.05)
+  sh.reset(-0.49)
+  r_bl = sh.shape(
+    a_raw=-1.50, v_ego=45.5 / 3.6, lead_status=True, lead_radar=True,
+    d_rel=13.4, v_rel=-0.6, v_lead=43.3 / 3.6, a_lead=-2.0,
+    blinker_active=True, lane_change_active=False,
+  )
+  assert r_bl.a_target < -0.50
+  assert r_bl.a_target != pytest.approx(-0.25, abs=0.02)
+
+  # 2) Close-stop firm-hold guard prevents creeping into 1.3..2.6m behind a stopped lead
+  sh.reset(-0.10)
+  r_stop_hold = sh.shape(
+    a_raw=-0.10, v_ego=1.2, lead_status=True, lead_radar=True,
+    d_rel=3.5, v_rel=-1.0, v_lead=0.2, a_lead=0.0,
+  )
+  assert r_stop_hold.a_target <= -0.35
+
+  # Low-speed 2-stage stop anti-bounce limits upward brake release rate to <= 1.10 m/s^3
+  sh.reset(-1.20)
+  r_anti_bounce = sh.shape(
+    a_raw=-0.40, v_ego=4.0, lead_status=True, lead_radar=True,
+    d_rel=10.0, v_rel=-0.5, v_lead=3.5, a_lead=-0.8,
+  )
+  assert r_anti_bounce.a_target <= -1.20 + 1.10 * 0.05 + 1e-4
+
+  # 3) Post-departure catch-up S-ramp-up stays <= 1.06 and ramps gently
+  sh.reset(0.0)
+  outs = []
+  for _ in range(40):
+    outs.append(sh.shape(
+      a_raw=1.95, v_ego=10.0 / 3.6, lead_status=True, lead_radar=True,
+      d_rel=10.0, v_rel=2.0, v_lead=17.0 / 3.6, a_lead=1.0,
+    ).a_target)
+  assert max(outs) <= 1.06 + 1e-6
+  assert outs[10] < 0.50
+
+  # 4) Speed-aware T_FOLLOW keeps highway aggressive=1.05 and gives urban more room
+  assert get_T_FOLLOW(log.LongitudinalPersonality.aggressive, v_ego=8.0) == pytest.approx(1.20)
+  assert get_T_FOLLOW(log.LongitudinalPersonality.aggressive, v_ego=20.0) == pytest.approx(1.05)
+  assert get_T_FOLLOW(log.LongitudinalPersonality.aggressive) == pytest.approx(1.05)
+
+  # 5) stock_should_stop releases departing lead (>= 0.55 m/s) while holding stopped lead
+  assert stock_should_stop(0.65, -0.25, v_ego_stopping=0.3, radar_lead=_fake_radar_lead(status=True, d_rel=3.8, v_lead=0.7)) is False
+  assert stock_should_stop(0.65, -0.25, v_ego_stopping=0.3, radar_lead=_fake_radar_lead(status=True, d_rel=3.8, v_lead=0.2)) is True
+
+  # 6) Steep curve (3.3 m/s^2) onset ramps decisively within 0.75s
+  cs = CurveSpeed(dt=0.05)
+  sh_c = StockComfortShaper(dt=0.05)
+  sh_c.reset(0.0)
+  sev = _fake_model_v2(v_x=20.0, yaw_rate=0.165)
+  for _ in range(15):
+    c_off = cs.update(sev, roll=0.0)
+    r_c = sh_c.shape(a_raw=-1.20, v_ego=20.0, curve_offset=-1.20)
+  assert c_off <= -0.70
+  assert r_c.a_target <= -0.90

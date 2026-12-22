@@ -57,7 +57,7 @@ def stock_should_stop(v_ego: float, a_target: float, *, v_ego_stopping: float = 
     d_rel = float(getattr(radar_lead, "dRel", 999.0))
     v_lead = float(getattr(radar_lead, "vLead", 999.0))
     if (math.isfinite(d_rel) and math.isfinite(v_lead)
-        and d_rel <= 4.5 and v_lead < 1.0 and v_ego < 0.75 and a_target < 0.1):
+        and d_rel <= 4.5 and v_lead < 0.55 and v_ego < 0.75 and a_target < 0.1):
       return True
   return False
 

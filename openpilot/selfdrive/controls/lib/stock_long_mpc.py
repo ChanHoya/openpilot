@@ -72,11 +72,16 @@ def get_jerk_factor(personality=log.LongitudinalPersonality.standard) -> float:
   return 1.0
 
 
-def get_T_FOLLOW(personality=log.LongitudinalPersonality.standard) -> float:
+def get_T_FOLLOW(personality=log.LongitudinalPersonality.standard, v_ego: float | None = None) -> float:
   key = _personality_key(personality)
+  has_v = v_ego is not None and math.isfinite(float(v_ego))
   if key == int(log.LongitudinalPersonality.aggressive):
+    if has_v:
+      return float(np.interp(float(v_ego), [10.0, 18.0], [1.20, 1.05]))
     return 1.05
   if key == int(log.LongitudinalPersonality.standard):
+    if has_v:
+      return float(np.interp(float(v_ego), [10.0, 18.0], [1.38, 1.30]))
     return 1.30
   if key == int(log.LongitudinalPersonality.relaxed):
     return 1.50
@@ -273,7 +278,7 @@ class StockLongitudinalMpc:
 
   def update(self, modelV2, radarstate, personality=log.LongitudinalPersonality.standard,
              *, e2e_accel: float | None = None) -> None:
-    t_follow = get_T_FOLLOW(personality)
+    t_follow = get_T_FOLLOW(personality, v_ego=float(self.x0[1]))
     self.t_follow = t_follow
 
     leads_v3 = getattr(modelV2, "leadsV3", ()) if modelV2 is not None else ()

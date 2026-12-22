@@ -184,7 +184,7 @@ class StockComfortShaper:
 
     # 2) Sudden lead-acquisition / lane-change shock damper (#2b)
     if lead_status and not is_urgent and target < -0.55 and v_safe > 8.0 and v_lead_safe > 3.0:
-      if (blinker_active or lane_change_active) and ttc >= 4.0 and d_gap > 3.0 and a_kin > -0.95:
+      if lane_change_active and ttc >= 4.5 and d_gap > 6.0 and a_kin > -0.95 and a_lead_worst > -0.60:
         lc_floor = max(min(a_kin * 1.20 - 0.15, a_coast), -1.25)
         if target < lc_floor:
           target = lc_floor
@@ -212,7 +212,7 @@ class StockComfortShaper:
     if (lead_status and not fcw and not should_stop and ttc >= 2.5
         and 0.15 < v_safe < 3.5 and target < -0.18 and pitch_safe < 0.06):
       grade_w = float(np.interp(pitch_safe, [-0.03, 0.02, 0.06], [1.0, 0.85, 0.0]))
-      stop_ref = float(np.interp(v_safe, [1.5, 2.8], [3.2, 4.0]))
+      stop_ref = float(np.interp(v_safe, [1.5, 2.8], [3.8, 4.5]))
       d_stop_margin = d_safe - stop_ref
       if grade_w > 0.0 and d_stop_margin > 0.4 and v_rel_safe > -2.5:
         a_req_stop = -(v_safe ** 2) / (2.0 * d_stop_margin)
@@ -221,6 +221,15 @@ class StockComfortShaper:
           target = target + grade_w * (flare_target - target)
           shaped = True
           stop_flared = True
+
+    # 3a) Close-stop firm-hold guard: prevent E2E release from creeping into 1.3..2.6m behind a stopped lead
+    if (lead_status and not fcw and d_safe < 4.0 and v_lead_safe < 1.0
+        and 0.15 < v_safe < 4.0 and target < 0.05):
+      d_rem = max(0.35, d_safe - 3.2)
+      a_firm = float(np.clip(-(v_safe ** 2) / (2.0 * d_rem) - 0.18, -1.60, -0.35))
+      if target > a_firm:
+        target = a_firm
+        shaped = True
 
     # 3b) Gentle uphill departure feedforward (>2.5% uphill only; 0% on flat roads)
     uh_w = 0.0
@@ -234,7 +243,7 @@ class StockComfortShaper:
 
     # 4) Low-speed traffic creep accel cap
     if not fcw and not should_stop and lead_status and d_safe < 36.0 and v_kph < 45.0 and target > 0.0:
-      cap = float(np.interp(v_kph, [0.0, 15.0, 35.0, 45.0], [1.22, 1.12, 1.05, 1.35]))
+      cap = float(np.interp(v_kph, [0.0, 15.0, 35.0, 45.0], [1.06, 1.00, 0.96, 1.30]))
       w_d = float(np.clip(np.interp(d_safe, [24.0, 36.0], [1.0, 0.0]), 0.0, 1.0))
       w_v = float(np.clip(np.interp(v_kph, [35.0, 45.0], [1.0, 0.0]), 0.0, 1.0))
       eff_w = w_d * w_v
@@ -255,19 +264,23 @@ class StockComfortShaper:
             release_rate = 2.40
           if pitch_safe < -0.025 and lead_status and target < -0.05:
             release_rate = min(release_rate, 1.40)
+          if lead_status and v_kph < 30.0 and target < -0.10 and (v_rel_safe < -0.30 or a_lead_f < -0.45):
+            release_rate = min(release_rate, 1.10)
           new_t = min(target, prev_before + release_rate * self.dt)
           if prev_before < -0.15 and new_t > 0.05 and target > 0.05:
             new_t = 0.05
         else:
           if lead_status and d_safe < 45.0:
-            base_up = float(np.interp(v_kph, [5.0, 18.0, 35.0, 55.0], [1.05, 0.90, 0.80, 0.75]))
+            base_up = float(np.interp(v_kph, [5.0, 18.0, 35.0, 55.0], [0.85, 0.78, 0.72, 0.70]))
           else:
             base_up = float(np.interp(v_kph, [10.0, 30.0, 60.0, 100.0], [1.35, 1.05, 0.80, 0.65]))
           base_up += 0.25 * uh_w * v_uh_fade
           if self.curve_exit_timer > 0.0:
             exit_cap = float(np.interp(self.curve_exit_timer, [0.0, 1.8], [base_up, 0.60]))
             base_up = min(base_up, exit_cap)
-          if -0.10 <= prev_before <= 0.45:
+          if lead_status and d_safe < 35.0 and v_kph < 35.0 and -0.10 <= prev_before <= 0.65:
+            base_up *= float(np.interp(prev_before, [-0.10, 0.25, 0.65], [0.50, 0.68, 0.95]))
+          elif -0.10 <= prev_before <= 0.45:
             base_up *= float(np.interp(prev_before, [-0.10, 0.15, 0.45], [0.55, 0.72, 1.0]))
           new_t = min(target, prev_before + base_up * self.dt)
         if new_t != target:
@@ -285,8 +298,8 @@ class StockComfortShaper:
           max_down = max(max_down, float(np.interp(brake_need, [0.45, 0.90, 1.50], [0.85, 1.55, 2.80])))
           if prev_before > 0.05 and v_rel_safe < -1.0:
             max_down = max(max_down, float(np.interp(-v_rel_safe, [1.0, 4.0], [1.20, 3.00])))
-        if curve_decel > 0.55:
-          max_down = max(max_down, float(np.interp(curve_decel, [0.55, 1.50], [0.90, 1.45])))
+        if curve_decel > 0.45:
+          max_down = max(max_down, float(np.interp(curve_decel, [0.45, 0.95, 1.35], [0.95, 1.55, 2.05])))
         if (prev_before <= 0.05 and lead_status and self.lead_age < 0.7
             and d_gap > 8.0 and ttc >= 5.0 and a_kin > -0.85 and a_lead_f > -1.0):
           max_down = min(max_down, 1.20)

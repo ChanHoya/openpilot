@@ -492,7 +492,7 @@ class StockLongitudinalPlanner:
       v_lead=v_lead,
       a_lead=a_lead,
       t_follow=float(self.mpc.t_follow),
-      stop_dist=float(getattr(self.mpc, "desired_distance", 6.0) or 6.0) if v_ego < 0.5 else 6.0,
+      stop_dist=float(getattr(self.mpc, "stop_distance", 6.0) or 6.0),
       curve_offset=curve_offset,
       should_stop=self.output_should_stop,
       fcw=self.fcw,

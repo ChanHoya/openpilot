@@ -83,10 +83,10 @@ class AccelBoost:
     clear_lead = (not lead_active) or (d_rel_lead > 55.0)
     if (v_cruise is not None and math.isfinite(v_cruise) and (v_cruise - v_ego) > 1.2
         and curve_offset == 0.0 and not camera_bump_capped and not should_stop_e2e
-        and v_ego > 3.0 and output_a_target_e2e > -0.15):
+        and output_a_target_e2e > -0.15):
       gap_scale = float(np.interp(v_cruise - v_ego, [1.2, 5.0], [0.0, 1.0]))
       e2e_scale = float(np.interp(output_a_target_e2e, [-0.15, 0.05], [0.0, 1.0]))
-      if self.plan_ahead_filter.x >= -0.8 and clear_lead:
+      if v_ego > 3.0 and self.plan_ahead_filter.x >= -0.8 and clear_lead:
         cruise_target_bias = get_open_road_cruise_bias(personality) * gap_scale * e2e_scale
       if lead_active and desired_follow_dist is not None and v_ego >= 14.0:
         v_lead = float(getattr(lead_one, "vLead", v_ego))
@@ -97,6 +97,19 @@ class AccelBoost:
           follow_gap_scale = float(np.interp(excess_gap, [0.0, 12.0], [0.0, 1.0]))
           gap_close_bias = get_open_road_cruise_bias(personality) * 0.85 * follow_gap_scale * gap_scale * e2e_scale
           cruise_target_bias = max(cruise_target_bias, gap_close_bias)
+      elif lead_active and v_ego < 14.0 and d_rel_lead > 3.2:
+        v_lead = float(getattr(lead_one, "vLead", v_ego))
+        v_rel = float(getattr(lead_one, "vRel", v_lead - v_ego))
+        a_lead = float(getattr(lead_one, "aLeadK", 0.0))
+        if a_lead >= -0.15:
+          pull_scale = float(np.interp(v_rel, [0.35, 2.2], [0.0, 1.0])) if v_rel > 0.35 else 0.0
+          excess_scale = 0.0
+          if v_ego > 2.5 and desired_follow_dist is not None and v_rel >= -0.2:
+            excess_scale = float(np.interp(d_rel_lead - (float(desired_follow_dist) + 1.5), [0.0, 6.0], [0.0, 1.0]))
+          low_scale = max(pull_scale, excess_scale)
+          if low_scale > 0.0:
+            low_bias = get_open_road_cruise_bias(personality) * 0.75 * low_scale * gap_scale * e2e_scale
+            cruise_target_bias = max(cruise_target_bias, low_bias)
     self.cruise_bias_filter.x = min(self.cruise_bias_filter.x, cruise_target_bias)
     self.cruise_bias_filter.update(cruise_target_bias)
 

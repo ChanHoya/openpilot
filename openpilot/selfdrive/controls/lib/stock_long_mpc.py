@@ -77,17 +77,31 @@ def get_T_FOLLOW(personality=log.LongitudinalPersonality.standard, v_ego: float 
   has_v = v_ego is not None and math.isfinite(float(v_ego))
   if key == int(log.LongitudinalPersonality.aggressive):
     if has_v:
-      return float(np.interp(float(v_ego), [10.0, 18.0], [1.20, 1.05]))
+      return float(np.interp(float(v_ego), [3.0, 14.0], [0.92, 1.05]))
     return 1.05
   if key == int(log.LongitudinalPersonality.standard):
     if has_v:
-      return float(np.interp(float(v_ego), [10.0, 18.0], [1.38, 1.30]))
+      return float(np.interp(float(v_ego), [3.0, 14.0], [1.18, 1.30]))
     return 1.30
   if key == int(log.LongitudinalPersonality.relaxed):
     return 1.50
   if key == int(log.LongitudinalPersonality.moreRelaxed):
     return 1.75
   return 1.30
+
+
+def get_STOP_DISTANCE(personality=log.LongitudinalPersonality.standard, v_ego: float | None = None) -> float:
+  key = _personality_key(personality)
+  has_v = v_ego is not None and math.isfinite(float(v_ego))
+  if key == int(log.LongitudinalPersonality.aggressive):
+    if has_v:
+      return float(np.interp(float(v_ego), [0.0, 14.0], [4.2, STOP_DISTANCE]))
+    return STOP_DISTANCE
+  if key == int(log.LongitudinalPersonality.standard):
+    if has_v:
+      return float(np.interp(float(v_ego), [0.0, 14.0], [4.8, STOP_DISTANCE]))
+    return STOP_DISTANCE
+  return STOP_DISTANCE
 
 
 def get_stopped_equivalence_factor(v_lead, brake: float = COMFORT_BRAKE):
@@ -136,6 +150,7 @@ class StockLongitudinalMpc:
     self._cost_key = None
     self._cost_solver = None
     self.t_follow = get_T_FOLLOW()
+    self.stop_distance = STOP_DISTANCE
     self.desired_distance = 0.0
     self.a_change_cost = A_CHANGE_COST
     self.reset()
@@ -279,7 +294,9 @@ class StockLongitudinalMpc:
   def update(self, modelV2, radarstate, personality=log.LongitudinalPersonality.standard,
              *, e2e_accel: float | None = None) -> None:
     t_follow = get_T_FOLLOW(personality, v_ego=float(self.x0[1]))
+    stop_dist = get_STOP_DISTANCE(personality, v_ego=float(self.x0[1]))
     self.t_follow = t_follow
+    self.stop_distance = stop_dist
 
     leads_v3 = getattr(modelV2, "leadsV3", ()) if modelV2 is not None else ()
     lead_v3_0 = leads_v3[0] if len(leads_v3) > 0 else None
@@ -298,7 +315,7 @@ class StockLongitudinalMpc:
     selected_lead = radarstate.leadTwo if lead_idx == 1 else radarstate.leadOne
     if _radar_lead_active(selected_lead):
       self.desired_distance = float(
-        desired_follow_distance(self.x0[1], float(selected_lead.vLead), COMFORT_BRAKE, STOP_DISTANCE, t_follow)
+        desired_follow_distance(self.x0[1], float(selected_lead.vLead), COMFORT_BRAKE, stop_dist, t_follow)
       )
     else:
       self.desired_distance = 0.0
@@ -316,7 +333,7 @@ class StockLongitudinalMpc:
     self.params[:, 5] = LEAD_DANGER_FACTOR
     # Populate Carrot's extra 2 OCP slots with exact openpilot 1.0 constants
     self.params[:, 6] = COMFORT_BRAKE
-    self.params[:, 7] = STOP_DISTANCE
+    self.params[:, 7] = stop_dist
 
     self.run()
     if (

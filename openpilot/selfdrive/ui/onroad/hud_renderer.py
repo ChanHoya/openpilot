@@ -9,6 +9,7 @@ from openpilot.selfdrive.carrot.deceleration_source import (
   external_navigation_connected,
   format_vehicle_navi_junction,
 )
+from openpilot.selfdrive.ui import hmi_tokens as HMI
 from openpilot.selfdrive.ui.onroad.exp_button import ExpButton
 from openpilot.selfdrive.ui.onroad.camera_scc_button import CameraSCCButton
 from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus
@@ -53,38 +54,51 @@ class FontSizes:
 
 @dataclass(frozen=True)
 class Colors:
-  WHITE = rl.WHITE
-  DISENGAGED = rl.Color(145, 155, 149, 255)
-  OVERRIDE = rl.Color(145, 155, 149, 255)  # Added
-  ENGAGED = rl.Color(128, 216, 166, 255)
-  DISENGAGED_BG = rl.Color(0, 0, 0, 153)
-  OVERRIDE_BG = rl.Color(145, 155, 149, 204)
-  ENGAGED_BG = rl.Color(128, 216, 166, 204)
-  GREY = rl.Color(166, 166, 166, 255)
-  DARK_GREY = rl.Color(114, 114, 114, 255)
-  BLACK_TRANSLUCENT = rl.Color(0, 0, 0, 166)
-  WHITE_TRANSLUCENT = rl.Color(255, 255, 255, 200)
-  BORDER_TRANSLUCENT = rl.Color(255, 255, 255, 75)
-  HEADER_GRADIENT_START = rl.Color(0, 0, 0, 114)
+  # Canonical CarrotPilot HMI Design System tokens (Charcoal / Ivory / Ember / Sage / Amber / Crimson)
+  WHITE = rl.Color(*HMI.IVORY_50)
+  DISENGAGED = rl.Color(*HMI.IVORY_500)
+  OVERRIDE = rl.Color(*HMI.IVORY_50)
+  ENGAGED = rl.Color(*HMI.EMBER_500)
+  DISENGAGED_BG = rl.Color(*HMI.with_alpha(HMI.CHARCOAL_950, 153))
+  OVERRIDE_BG = rl.Color(*HMI.with_alpha(HMI.IVORY_500, 204))
+  ENGAGED_BG = rl.Color(*HMI.with_alpha(HMI.EMBER_500, 204))
+  GREY = rl.Color(*HMI.IVORY_400)
+  DARK_GREY = rl.Color(*HMI.IVORY_600)
+  BLACK_TRANSLUCENT = rl.Color(*HMI.with_alpha(HMI.CHARCOAL_900, 190))
+  WHITE_TRANSLUCENT = rl.Color(*HMI.with_alpha(HMI.IVORY_200, 220))
+  BORDER_TRANSLUCENT = rl.Color(*HMI.with_alpha(HMI.BORDER_DEFAULT, 200))
+  HEADER_GRADIENT_START = rl.Color(*HMI.with_alpha(HMI.SCRIM, int(255 * HMI.SCRIM_STRENGTH)))
   HEADER_GRADIENT_END = rl.BLANK
-  CARROT_GREEN = rl.Color(0, 203, 0, 255)
-  BLACK_90 = rl.Color(0, 0, 0, 90)
-  RED_180 = rl.Color(255, 0, 0, 180)
-  GREEN_190 = rl.Color(0, 255, 0, 190)
-  GREEN_200 = rl.Color(0, 255, 0, 200)
-  GREEN_210 = rl.Color(0, 255, 0, 210)
-  BLUE_210 = rl.Color(0, 120, 255, 210)
+  CARROT_GREEN = rl.Color(*HMI.EMBER_500)
+  BLACK_90 = rl.Color(*HMI.with_alpha(HMI.CHARCOAL_950, 135))
+  RED_180 = rl.Color(*HMI.with_alpha(HMI.CRIMSON_950, 205))
+  GREEN_190 = rl.Color(*HMI.with_alpha(HMI.CHARCOAL_900, 196))
+  GREEN_200 = rl.Color(*HMI.SAGE_500)
+  GREEN_210 = rl.Color(*HMI.SAGE_500)
+  BLUE_210 = rl.Color(*HMI.IVORY_200)
   VEHICLE_NAVI_LAVENDER = rl.Color(199, 125, 255, 230)
-  RED_200 = rl.Color(255, 0, 0, 200)
-  RED_210 = rl.Color(255, 0, 0, 210)
-  YELLOW_210 = rl.Color(255, 255, 0, 210)
-  WHITE_210 = rl.Color(255, 255, 255, 210)
-  WHITE_220 = rl.Color(255, 255, 255, 220)
-  TPMS_LOW = rl.Color(255, 90, 90, 220)
-  ORANGE_200 = rl.Color(255, 165, 0, 200)
-  ORANGE_230 = rl.Color(255, 165, 0, 230)
-  EXTERNAL_NAVI_ORANGE = rl.Color(244, 172, 54, 230)
-  RED_SOLID = rl.Color(255, 0, 0, 255)
+  RED_200 = rl.Color(*HMI.CRIMSON_500)
+  RED_210 = rl.Color(*HMI.CRIMSON_500)
+  YELLOW_210 = rl.Color(*HMI.AMBER_500)
+  WHITE_210 = rl.Color(*HMI.with_alpha(HMI.IVORY_50, 225))
+  WHITE_220 = rl.Color(*HMI.with_alpha(HMI.IVORY_50, 235))
+  TPMS_LOW = rl.Color(*HMI.CRIMSON_500)
+  ORANGE_200 = rl.Color(*HMI.AMBER_500)
+  ORANGE_230 = rl.Color(*HMI.EMBER_500)
+  EXTERNAL_NAVI_ORANGE = rl.Color(*HMI.EMBER_450)
+  RED_SOLID = rl.Color(*HMI.CRIMSON_500)
+  SCRIM = rl.Color(*HMI.SCRIM)
+  SURFACE = rl.Color(*HMI.with_alpha(HMI.CHARCOAL_900, 210))
+  SURFACE_DIM = rl.Color(*HMI.with_alpha(HMI.CHARCOAL_900, 190))
+  BORDER_DEFAULT = rl.Color(*HMI.with_alpha(HMI.BORDER_DEFAULT, 200))
+  BORDER_SUBTLE = rl.Color(*HMI.with_alpha(HMI.BORDER_SUBTLE, 200))
+  TEXT_PRIMARY = rl.Color(*HMI.IVORY_50)
+  TEXT_SECONDARY = rl.Color(*HMI.IVORY_200)
+  TEXT_DIM = rl.Color(*HMI.IVORY_500)
+  SIGN_FACE = rl.Color(*HMI.SIGN_FACE)
+  SIGN_INK = rl.Color(*HMI.SIGN_INK)
+  SIGN_RING = rl.Color(*HMI.SIGN_RING)
+  GAP_EMPTY = rl.Color(*HMI.with_alpha(HMI.IVORY_50, 64))
 
 
 UI_CONFIG = UIConfig()
@@ -236,6 +250,7 @@ class HudRenderer(Widget):
     self._show_plot_mode = 0
     self._longitudinal_personality = 7
 
+    self._over_limit_state: tuple[int, bool] = (0, False)
     self._date_time_minute_key: tuple[int, int, int, int, int] | None = None
     self._date_time_text = ""
     self._date_text = ""
@@ -353,24 +368,46 @@ class HudRenderer(Widget):
     draw_indicator(rect.x + (rect.width-badge_width)/2, rect.y+rect.height*.16,
                    badge_width, self._font_display, 26 if rect.width > 1200 else 19)
 
+  def _draw_edge_scrim(self, rect: rl.Rectangle, reach_frac: float, strength: float, from_top: bool) -> None:
+    """Lightweight 6-step cosine-eased scrim matching CarrotPilot_hmi_design_system."""
+    steps = HMI.SCRIM_STEPS
+    total_h = max(1.0, float(rect.height) * float(reach_frac))
+    band_h = total_h / steps
+    x = int(rect.x)
+    w = int(rect.width)
+    for i in range(steps):
+      u0 = i / steps
+      u1 = (i + 1) / steps
+      a0 = int(round(255.0 * strength * (0.5 + 0.5 * math.cos(math.pi * u0))))
+      a1 = int(round(255.0 * strength * (0.5 + 0.5 * math.cos(math.pi * u1))))
+      c0 = rl.Color(HMI.SCRIM[0], HMI.SCRIM[1], HMI.SCRIM[2], a0)
+      c1 = rl.Color(HMI.SCRIM[0], HMI.SCRIM[1], HMI.SCRIM[2], a1)
+      if from_top:
+        y = int(round(rect.y + i * band_h))
+        h = max(1, int(round(rect.y + (i + 1) * band_h)) - y)
+        rl.draw_rectangle_gradient_v(x, y, w, h, c0, c1)
+      else:
+        y_top = int(round(rect.y + rect.height - (i + 1) * band_h))
+        y_bot = int(round(rect.y + rect.height - i * band_h))
+        rl.draw_rectangle_gradient_v(x, y_top, w, max(1, y_bot - y_top), c1, c0)
+
   def _paint(self, rect: rl.Rectangle) -> None:
 
-    # Draw the header background
+    # Draw smooth dual-edge cosine scrim so road center stays untouched.
     if (getattr(self, '_view_3d_mode', False) or getattr(self, '_fsd_mode', False)) and not getattr(self, '_is_night', True):
-      header_start = rl.Color(255, 255, 255, 120)
-      header_end = rl.Color(255, 255, 255, 0)
+      header_start = rl.Color(247, 245, 242, 120)
+      header_end = rl.Color(247, 245, 242, 0)
+      rl.draw_rectangle_gradient_v(
+        int(rect.x),
+        int(rect.y),
+        int(rect.width),
+        UI_CONFIG.header_height,
+        header_start,
+        header_end,
+      )
     else:
-      header_start = COLORS.HEADER_GRADIENT_START
-      header_end = COLORS.HEADER_GRADIENT_END
-
-    rl.draw_rectangle_gradient_v(
-      int(rect.x),
-      int(rect.y),
-      int(rect.width),
-      UI_CONFIG.header_height,
-      header_start,
-      header_end,
-    )
+      self._draw_edge_scrim(rect, HMI.SCRIM_TOP_REACH, HMI.SCRIM_STRENGTH, from_top=True)
+      self._draw_edge_scrim(rect, HMI.SCRIM_BOTTOM_REACH, HMI.SCRIM_STRENGTH, from_top=False)
 
     if self.is_cruise_available:
       self._draw_set_speed_carrot(rect)
@@ -425,8 +462,8 @@ class HudRenderer(Widget):
       badge_w,
       text_size.y + pad_y * 2,
     )
-    rl.draw_rectangle_rounded(badge, 0.35, 8, rl.Color(0, 0, 0, 150))
-    rl.draw_rectangle_rounded_lines_ex(badge, 0.35, 8, 3, color)
+    rl.draw_rectangle_rounded(badge, 0.25, 8, rl.Color(*HMI.with_alpha(HMI.CHARCOAL_900, 215)))
+    rl.draw_rectangle_rounded_lines_ex(badge, 0.25, 8, 2.5, color)
     rl.draw_text_ex(
       font,
       text,
@@ -584,11 +621,11 @@ class HudRenderer(Widget):
     if mode_val == 2:   # safe
       return tr("safe"), COLORS.ORANGE_200
     if mode_val == 3:   # normal
-      return tr("norm"), COLORS.WHITE_TRANSLUCENT
+      return tr("norm"), COLORS.TEXT_SECONDARY
     if mode_val == 4:   # high
       return tr("high"), COLORS.RED_200
 
-    return "", COLORS.WHITE_TRANSLUCENT
+    return "", COLORS.TEXT_SECONDARY
 
   def _update_device_info(self):
     sm = ui_state.sm
@@ -795,15 +832,15 @@ class HudRenderer(Widget):
     cur_text = str(cur_speed_int)
 
     is_light = (getattr(self, '_view_3d_mode', False) or getattr(self, '_fsd_mode', False)) and not getattr(self, '_is_night', True)
-    speed_color = rl.Color(20, 25, 35, 255) if is_light else rl.WHITE
-    border_color = rl.Color(255, 255, 255, 200) if is_light else rl.BLACK
-    shadow_color = rl.Color(255, 255, 255, 120) if is_light else rl.BLACK
+    speed_color = rl.Color(*HMI.CHARCOAL_850) if is_light else COLORS.TEXT_PRIMARY
+    border_color = rl.Color(*HMI.with_alpha(HMI.IVORY_50, 200)) if is_light else COLORS.SCRIM
+    shadow_color = rl.Color(*HMI.with_alpha(HMI.IVORY_50, 120)) if is_light else rl.Color(*HMI.with_alpha(HMI.SCRIM, 180))
 
     draw_text_ui_style(
       cur_text, bx, by + 50, 120, speed_color,
       font=self._font_display,
-      border_width=3.0,
-      shadow_offset=8.0,
+      border_width=3.5,
+      shadow_offset=4.0,
       border_color=border_color,
       shadow_color=shadow_color,
       align="center_bottom",
@@ -814,21 +851,25 @@ class HudRenderer(Widget):
       if not ui_state.is_metric:
         set_speed *= KM_TO_MILE
       cruise_text = str(int(round(set_speed)))
+      set_color = COLORS.OVERRIDE if ui_state.status == UIStatus.OVERRIDE else COLORS.ENGAGED
     else:
       cruise_text = "--"
+      set_color = COLORS.TEXT_DIM
 
     draw_text_ui_style(
-      cruise_text, bx + 170, by + 15, 60, COLORS.CARROT_GREEN,
+      cruise_text, bx + 170, by + 15, 60, set_color,
       font=self._font_display,
-      border_width=1.0,
-      shadow_offset=5.0,
+      border_width=2.0,
+      shadow_offset=4.0,
+      border_color=border_color,
+      shadow_color=shadow_color,
       align="center_bottom",
     )
 
     # Curve-family values (vNAVI curve/ramp, vision vturn) always occupy the right-hand curve slot so the number does
     # not hop between the override slot and the preview slot as the deciding source changes.
     ov_is_curve = ov.active and ov.label in CURVE_SLOT_LABELS
-    ov_color = rl.GREEN
+    ov_color = COLORS.GREEN_200
     ov_text = ov_label = ""
     if ov.active:
       ov_speed = float(ov.speed_kph)
@@ -838,15 +879,15 @@ class HudRenderer(Widget):
       ov_label = ov.label
 
       if ov.speed_color_mode == 1:
-        ov_color = rl.GREEN
+        ov_color = COLORS.GREEN_200
       elif ov.speed_color_mode == 2:
-        ov_color = COLORS.ORANGE_230
+        ov_color = COLORS.ORANGE_200
       elif ov.speed_color_mode == 3:
         ov_color = COLORS.VEHICLE_NAVI_LAVENDER
       elif ov.speed_color_mode == 4:
         ov_color = COLORS.EXTERNAL_NAVI_ORANGE
       else:
-        ov_color = rl.GREEN
+        ov_color = COLORS.GREEN_200
 
       if self._debug_speed_panel:
         ov_text = "111"
@@ -975,83 +1016,91 @@ class HudRenderer(Widget):
       mode_text = "safe"
       mode_color = COLORS.ORANGE_230
 
-    # driving mode
+    # driving mode (calm Charcoal surface with semantic hairline border & text)
     if mode_text:
       dx = bx - 50
       dy = by + 175
 
       self._draw_round_box(
         dx - 55, dy - 38, 110, 48,
-        mode_color,
-        line_color=rl.WHITE,
+        COLORS.SURFACE,
+        line_color=mode_color,
         roundness=0.25,
         segments=8,
         line_thickness=2,
       )
 
       draw_text_ui_style(
-        mode_text, dx, dy - 2, 32, rl.WHITE,
+        mode_text, dx, dy - 2, 32, mode_color,
         font=self._font_display,
-        border_width=2.0,
-        shadow_offset=4.0,
+        border_width=1.5,
+        shadow_offset=3.0,
+        border_color=COLORS.SCRIM,
         align="center_bottom",
       )
 
       if self._gps_has_fix():
         draw_text_ui_style(
-          "GPS", dx, dy - 45, 30, rl.GREEN,
+          "GPS", dx, dy - 45, 28, COLORS.GREEN_200,
           font=self._font_display,
           border_width=2.0,
-          shadow_offset=4.0,
+          shadow_offset=3.0,
+          border_color=COLORS.SCRIM,
           align="center_bottom",
         )
 
     # gap number
     gap = self._get_cruise_gap()
     draw_text_ui_style(
-      str(gap), bx + 220, by + 77, 40, rl.WHITE,
+      str(gap), bx + 220, by + 77, 40, COLORS.TEXT_PRIMARY,
       font=self._font_display,
       border_width=2.0,
-      shadow_offset=4.0,
+      shadow_offset=3.0,
+      border_color=COLORS.SCRIM,
       align="center_bottom",
     )
 
-    # gap bars
+    # gap bars: render all 4 slots (filled Ember when engaged, quiet Ivory when empty)
     dx = bx + 270
     dy = by + 185
     ddy = 80.0 / 4.0
-    for i in range(max(0, min(gap, 4))):
+    gap_active_color = COLORS.ENGAGED if self._engaged else COLORS.TEXT_SECONDARY
+    gap_clamped = max(0, min(gap, 4))
+    for i in range(4):
+      is_filled = i < gap_clamped
       self._draw_round_box(
         dx,
         dy - ddy * (i + 1) + 2,
         70,
-        ddy - 2,
-        COLORS.GREEN_210,
-        line_color=rl.WHITE,
-        roundness=0.12,
+        ddy - 3,
+        gap_active_color if is_filled else COLORS.GAP_EMPTY,
+        line_color=gap_active_color if is_filled else COLORS.BORDER_DEFAULT,
+        roundness=0.22,
         segments=4,
-        line_thickness=2,
+        line_thickness=1.5,
       )
 
     # gear
     gear = self._get_gear_text()
     gx = bx + 305
     gy = by + 60
+    gear_border = COLORS.ENGAGED if self._engaged else COLORS.BORDER_DEFAULT
 
     self._draw_round_box(
       gx - 35, gy - 70, 70, 80,
-      COLORS.GREEN_210,
-      line_color=rl.WHITE,
+      COLORS.SURFACE,
+      line_color=gear_border,
       roundness=0.20,
       segments=8,
-      line_thickness=3,
+      line_thickness=2.5,
     )
 
     draw_text_ui_style(
-      gear, gx, gy + 5, 70, rl.WHITE,
+      gear, gx, gy + 5, 70, COLORS.TEXT_PRIMARY,
       font=self._font_display,
       border_width=2.0,
-      shadow_offset=4.0,
+      shadow_offset=3.0,
+      border_color=COLORS.SCRIM,
       align="center_bottom",
     )
 
@@ -1063,42 +1112,45 @@ class HudRenderer(Widget):
     if active_carrot >= 2:
       self._draw_round_box(
         dx - 55, dy - 38, 110, 48,
-        rl.GREEN,
-        line_color=rl.WHITE,
+        rl.Color(*HMI.with_alpha(HMI.EMBER_SOFT_BG, 230)),
+        line_color=COLORS.ENGAGED,
         roundness=0.25,
         segments=8,
         line_thickness=2,
       )
       draw_text_ui_style(
-        "APN", dx, dy, 40, rl.WHITE,
+        "APN", dx, dy, 38, COLORS.ENGAGED,
         font=self._font_display,
-        border_width=2.0,
-        shadow_offset=4.0,
+        border_width=1.5,
+        shadow_offset=3.0,
+        border_color=COLORS.SCRIM,
         align="center_bottom",
       )
     elif active_carrot >= 1:
       self._draw_round_box(
         dx - 55, dy - 38, 110, 48,
-        COLORS.BLUE_210,
-        line_color=rl.WHITE,
+        COLORS.SURFACE,
+        line_color=COLORS.BORDER_DEFAULT,
         roundness=0.25,
         segments=8,
         line_thickness=2,
       )
       draw_text_ui_style(
-        "APM", dx, dy, 40, rl.WHITE,
+        "APM", dx, dy, 38, COLORS.TEXT_SECONDARY,
         font=self._font_display,
-        border_width=2.0,
-        shadow_offset=4.0,
+        border_width=1.5,
+        shadow_offset=3.0,
+        border_color=COLORS.SCRIM,
         align="center_bottom",
       )
 
     if self._get_nav_path_vertex_count() > 1:
       draw_text_ui_style(
-        "ROUTE", dx, dy - 45, 30, rl.WHITE,
+        "ROUTE", dx, dy - 45, 28, COLORS.TEXT_PRIMARY,
         font=self._font_display,
         border_width=2.0,
-        shadow_offset=4.0,
+        shadow_offset=3.0,
+        border_color=COLORS.SCRIM,
         align="center_bottom",
       )
 
@@ -1108,46 +1160,54 @@ class HudRenderer(Widget):
     dx = bx + 75
     dy = by + 175
 
-    disp_speed = 0
-    limit_color = COLORS.GREEN_210
-    label = "LIMIT"
-
-    if x_spd_limit > 0 and x_sign_type != 22:
+    is_cam = x_spd_limit > 0 and x_sign_type != 22
+    if is_cam:
       disp_speed = int(x_spd_limit if ui_state.is_metric else (x_spd_limit * KM_TO_MILE + 0.5))
       label = "CAM"
-      if self._blink_timer <= 8:
-        limit_color = COLORS.RED_210
-      else:
-        limit_color = COLORS.YELLOW_210
     else:
       disp_speed = int(road_limit_speed if ui_state.is_metric else (road_limit_speed * KM_TO_MILE + 0.5))
-      if self.speed > disp_speed + 2:
-        limit_color = COLORS.RED_210
-      else:
-        limit_color = COLORS.WHITE_210
+      label = "LIMIT"
 
+    # Hysteresis: turn over-speed on above limit+2, turn off only once back at/below limit
+    prev_limit, prev_over = getattr(self, "_over_limit_state", (0, False))
+    if disp_speed <= 0:
+      is_over = False
+    elif prev_limit == disp_speed and prev_over:
+      is_over = self.speed >= disp_speed
+    else:
+      is_over = self.speed > disp_speed + HMI.SPEED_LIMIT_OVER_HYSTERESIS
+    self._over_limit_state = (disp_speed, is_over)
+
+    label_color = COLORS.ORANGE_200 if (is_cam and is_over) else (COLORS.TEXT_PRIMARY if is_cam else COLORS.TEXT_SECONDARY)
     draw_text_ui_style(
-      label, dx, dy - 45, 30, rl.WHITE,
+      label, dx, dy - 56, 26, label_color,
       font=self._font_display,
       border_width=2.0,
-      shadow_offset=4.0,
+      shadow_offset=3.0,
+      border_color=COLORS.SCRIM,
       align="center_bottom",
     )
 
+    # Korean circular road-sign styling (using draw_rectangle_rounded with roundness=1.0 for stub parity)
+    sign_d = 92 if is_over else 82
+    ring_w = 10 if is_over else 8
+    ring_color = COLORS.RED_SOLID if is_over else COLORS.SIGN_RING
     self._draw_round_box(
-      dx - 55, dy - 38, 110, 48,
-      limit_color,
-      line_color=rl.WHITE,
-      roundness=0.25,
-      segments=8,
-      line_thickness=2,
+      dx - sign_d / 2, dy - 16 - sign_d / 2, sign_d, sign_d,
+      COLORS.SIGN_FACE,
+      line_color=ring_color,
+      roundness=1.0,
+      segments=20,
+      line_thickness=ring_w,
     )
 
+    num_size = 38 if disp_speed >= 100 else 44
     draw_text_ui_style(
-      str(disp_speed), dx, dy, 40, rl.WHITE,
+      str(disp_speed) if disp_speed > 0 else "--",
+      dx, dy - 16 + num_size * 0.42, num_size, COLORS.SIGN_INK,
       font=self._font_display,
-      border_width=2.0,
-      shadow_offset=4.0,
+      border_width=0.0,
+      shadow_offset=0.0,
       align="center_bottom",
     )
 
@@ -1155,10 +1215,12 @@ class HudRenderer(Widget):
     x_spd_limit, x_sign_type, _ = speed_limit_info
     cam_detected = x_spd_limit > 0 and x_sign_type not in (22, 4)
 
-    stroke_color = rl.WHITE
-    if cam_detected and self._blink_timer > 8:
+    # Subtle Charcoal panel with hairline Graphite border; steady Crimson highlight on camera zone.
+    if cam_detected:
+      stroke_color = COLORS.RED_SOLID
       bg_color = COLORS.RED_180
     else:
+      stroke_color = COLORS.BORDER_DEFAULT
       bg_color = COLORS.BLACK_90
 
     if self._show_device_state > 0:
@@ -1166,18 +1228,18 @@ class HudRenderer(Widget):
         bx - 120, by - 270, 475, 495,
         bg_color,
         line_color=stroke_color,
-        roundness=30.0 / 495.0,
+        roundness=24.0 / 495.0,
         segments=12,
-        line_thickness=2,
+        line_thickness=2.0 if cam_detected else 1.5,
       )
     else:
       self._draw_round_box(
         bx - 120, by - 130, 475, 355,
         bg_color,
         line_color=stroke_color,
-        roundness=30.0 / 355.0,
+        roundness=24.0 / 355.0,
         segments=12,
-        line_thickness=2,
+        line_thickness=2.0 if cam_detected else 1.5,
       )
 
   def _draw_carrot_device_state(self, bx: int, by: int):
@@ -1186,31 +1248,48 @@ class HudRenderer(Widget):
 
     dx = bx - 35
     dy = by - 200
-    ok_color = COLORS.GREEN_190
+    calm_fill = COLORS.SURFACE_DIM
+    calm_border = COLORS.BORDER_DEFAULT
+    danger_fill = rl.Color(*HMI.with_alpha(HMI.CRIMSON_950, 225))
+    danger_border = COLORS.RED_SOLID
 
-    # CPU
-    cpu_fill = COLORS.RED_SOLID if (self._cpu_temp > 80 and self._blink_timer <= 8) else ok_color
-    self._draw_round_box(dx - 65, dy - 38, 130, 90, cpu_fill, line_color=rl.WHITE, roundness=0.16, segments=8, line_thickness=2)
-    draw_text_ui_style("CPU", dx, dy - 5, 25, rl.WHITE, font=self._font_display, border_width=1.0, shadow_offset=4.0, align="center_bottom")
-    draw_text_ui_style(self._cpu_temp_text, dx, dy + 40, 40, rl.WHITE, font=self._font_display, border_width=1.0, shadow_offset=4.0, align="center_bottom")
+    # CPU (steady Crimson alert only above threshold — no jarring blink)
+    cpu_hot = self._cpu_temp > HMI.DEVICE_CPU_LIMIT
+    self._draw_round_box(dx - 65, dy - 38, 130, 90, danger_fill if cpu_hot else calm_fill,
+                         line_color=danger_border if cpu_hot else calm_border,
+                         roundness=0.18, segments=8, line_thickness=2 if cpu_hot else 1.5)
+    draw_text_ui_style("CPU", dx, dy - 5, 24, COLORS.RED_SOLID if cpu_hot else COLORS.TEXT_DIM,
+                       font=self._font_display, border_width=1.0, shadow_offset=2.0, border_color=COLORS.SCRIM, align="center_bottom")
+    draw_text_ui_style(self._cpu_temp_text, dx, dy + 40, 38, COLORS.RED_SOLID if cpu_hot else COLORS.TEXT_SECONDARY,
+                       font=self._font_display, border_width=1.0, shadow_offset=2.0, border_color=COLORS.SCRIM, align="center_bottom")
 
     # MEM
     dx2 = dx + 150
-    mem_fill = COLORS.RED_SOLID if (self._memory_usage > 85 and self._blink_timer <= 8) else ok_color
-    self._draw_round_box(dx2 - 65, dy - 38, 130, 90, mem_fill, line_color=rl.WHITE, roundness=0.16, segments=8, line_thickness=2)
-    draw_text_ui_style("MEM", dx2, dy - 5, 25, rl.WHITE, font=self._font_display, border_width=1.0, shadow_offset=4.0, align="center_bottom")
-    draw_text_ui_style(self._memory_usage_text, dx2, dy + 40, 40, rl.WHITE, font=self._font_display, border_width=1.0, shadow_offset=4.0, align="center_bottom")
+    mem_high = self._memory_usage > HMI.DEVICE_MEM_LIMIT
+    self._draw_round_box(dx2 - 65, dy - 38, 130, 90, danger_fill if mem_high else calm_fill,
+                         line_color=danger_border if mem_high else calm_border,
+                         roundness=0.18, segments=8, line_thickness=2 if mem_high else 1.5)
+    draw_text_ui_style("MEM", dx2, dy - 5, 24, COLORS.RED_SOLID if mem_high else COLORS.TEXT_DIM,
+                       font=self._font_display, border_width=1.0, shadow_offset=2.0, border_color=COLORS.SCRIM, align="center_bottom")
+    draw_text_ui_style(self._memory_usage_text, dx2, dy + 40, 38, COLORS.RED_SOLID if mem_high else COLORS.TEXT_SECONDARY,
+                       font=self._font_display, border_width=1.0, shadow_offset=2.0, border_color=COLORS.SCRIM, align="center_bottom")
 
     # DISK / VOLT
     dx3 = dx2 + 150
-    self._draw_round_box(dx3 - 65, dy - 38, 130, 90, ok_color, line_color=rl.WHITE, roundness=0.16, segments=8, line_thickness=2)
-
-    if self._disp_timer < 32:
-      draw_text_ui_style("DISK", dx3, dy - 5, 25, rl.WHITE, font=self._font_display, border_width=1.0, shadow_offset=4.0, align="center_bottom")
-      draw_text_ui_style(self._disk_usage_text, dx3, dy + 40, 40, rl.WHITE, font=self._font_display, border_width=1.0, shadow_offset=4.0, align="center_bottom")
+    show_disk = self._disp_timer < 32
+    if show_disk:
+      warn = 0.0 < self._free_space < HMI.DEVICE_DISK_FREE_LIMIT
+      label, val_text = "DISK", self._disk_usage_text
     else:
-      draw_text_ui_style("VOLT", dx3, dy - 5, 25, rl.WHITE, font=self._font_display, border_width=1.0, shadow_offset=4.0, align="center_bottom")
-      draw_text_ui_style(self._voltage_text, dx3, dy + 40, 40, rl.WHITE, font=self._font_display, border_width=1.0, shadow_offset=4.0, align="center_bottom")
+      warn = 0.0 < self._voltage < HMI.DEVICE_VOLT_LIMIT
+      label, val_text = "VOLT", self._voltage_text
+    self._draw_round_box(dx3 - 65, dy - 38, 130, 90, danger_fill if warn else calm_fill,
+                         line_color=danger_border if warn else calm_border,
+                         roundness=0.18, segments=8, line_thickness=2 if warn else 1.5)
+    draw_text_ui_style(label, dx3, dy - 5, 24, COLORS.RED_SOLID if warn else COLORS.TEXT_DIM,
+                       font=self._font_display, border_width=1.0, shadow_offset=2.0, border_color=COLORS.SCRIM, align="center_bottom")
+    draw_text_ui_style(val_text, dx3, dy + 40, 38, COLORS.RED_SOLID if warn else COLORS.TEXT_SECONDARY,
+                       font=self._font_display, border_width=1.0, shadow_offset=2.0, border_color=COLORS.SCRIM, align="center_bottom")
 
   def _draw_date_time(self, rect: rl.Rectangle) -> None:
     show_datetime = self._show_date_time
@@ -1237,16 +1316,16 @@ class HudRenderer(Widget):
     y = int(rect.y + 120)
 
     is_light = (getattr(self, '_view_3d_mode', False) or getattr(self, '_fsd_mode', False)) and not getattr(self, '_is_night', True)
-    text_color = rl.Color(28, 34, 46, 255) if is_light else rl.WHITE
-    border_color = rl.Color(255, 255, 255, 180) if is_light else rl.BLACK
-    shadow_color = rl.Color(255, 255, 255, 100) if is_light else rl.BLACK
+    text_color = rl.Color(*HMI.CHARCOAL_850) if is_light else COLORS.TEXT_PRIMARY
+    border_color = rl.Color(*HMI.with_alpha(HMI.IVORY_50, 180)) if is_light else COLORS.SCRIM
+    shadow_color = rl.Color(*HMI.with_alpha(HMI.IVORY_50, 100)) if is_light else rl.Color(*HMI.with_alpha(HMI.SCRIM, 180))
 
     if show_datetime in (1, 2):
       draw_text_ui_style(
         self._date_time_text, x, y, 100, text_color,
         font=self._font_display,
-        border_width=3.0,
-        shadow_offset=8.0,
+        border_width=3.5,
+        shadow_offset=4.0,
         border_color=border_color,
         shadow_color=shadow_color,
         align="center_bottom",
@@ -1256,8 +1335,8 @@ class HudRenderer(Widget):
       draw_text_ui_style(
         self._date_text, x, y + 70, 60, text_color,
         font=self._font_display,
-        border_width=3.0,
-        shadow_offset=8.0,
+        border_width=2.5,
+        shadow_offset=3.0,
         border_color=border_color,
         shadow_color=shadow_color,
         align="center_bottom",

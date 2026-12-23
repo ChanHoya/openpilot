@@ -3,6 +3,7 @@ import time
 from dataclasses import dataclass
 from collections.abc import Callable
 from openpilot.cereal import log
+from openpilot.selfdrive.ui import hmi_tokens as HMI
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.ui.lib.application import gui_app, FontWeight, MousePos, FONT_SCALE
 from openpilot.system.ui.lib.multilang import tr, tr_noop
@@ -22,21 +23,21 @@ ThermalStatus = log.DeviceState.ThermalStatus
 NetworkType = log.DeviceState.NetworkType
 
 
-# Color scheme
+# Color scheme (Warm Graphite & Ember)
 class Colors:
-  WHITE = rl.WHITE
-  WHITE_DIM = rl.Color(255, 255, 255, 85)
-  GRAY = rl.Color(84, 84, 84, 255)
+  WHITE = rl.Color(*HMI.IVORY_50)
+  WHITE_DIM = rl.Color(*HMI.with_alpha(HMI.IVORY_200, 120))
+  GRAY = rl.Color(*HMI.IVORY_500)
 
   # Status colors
-  GOOD = rl.WHITE
-  WARNING = rl.Color(218, 202, 37, 255)
-  DANGER = rl.Color(201, 34, 49, 255)
+  GOOD = rl.Color(*HMI.IVORY_50)
+  WARNING = rl.Color(*HMI.AMBER_500)
+  DANGER = rl.Color(*HMI.CRIMSON_500)
 
   # UI elements
-  METRIC_BORDER = rl.Color(255, 255, 255, 85)
-  BUTTON_NORMAL = rl.WHITE
-  BUTTON_PRESSED = rl.Color(255, 255, 255, 166)
+  METRIC_BORDER = rl.Color(*HMI.BORDER_DEFAULT)
+  BUTTON_NORMAL = rl.Color(*HMI.IVORY_50)
+  BUTTON_PRESSED = rl.Color(*HMI.with_alpha(HMI.IVORY_200, 166))
 
 
 NETWORK_TYPES = {
@@ -93,7 +94,7 @@ class Sidebar(Widget):
 
   def _render(self, rect: rl.Rectangle):
     # Background
-    rl.draw_rectangle_rec(rect, rl.BLACK)
+    rl.draw_rectangle_rec(rect, rl.Color(*HMI.CHARCOAL_950))
 
     self._draw_buttons(rect)
     self._draw_network_indicator(rect)

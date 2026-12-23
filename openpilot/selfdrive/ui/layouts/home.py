@@ -4,6 +4,7 @@ from collections.abc import Callable
 from enum import IntEnum
 from openpilot.common.params import Params
 from openpilot.selfdrive.carrot.drive_report import DriveReportStore
+from openpilot.selfdrive.ui import hmi_tokens as HMI
 from openpilot.selfdrive.ui.onroad.drive_report_dialog import DriveReportDialog
 from openpilot.selfdrive.ui.widgets.offroad_alerts import UpdateAlert, OffroadAlert
 from openpilot.selfdrive.ui.widgets.exp_mode_button import ExperimentalModeButton
@@ -199,15 +200,15 @@ class HomeLayout(Widget):
       text_y = self.alert_notif_rect.y + (self.alert_notif_rect.height - text_size.y) // 2
       rl.draw_text_ex(font, alert_text, rl.Vector2(int(text_x), int(text_y)), HEAD_BUTTON_FONT_SIZE, 0, rl.WHITE)
 
-    # Drive report history button
+    # Drive report history button (Warm Graphite & Ember)
     version_text_width -= self.drive_report_btn_rect.width + 16
-    rl.draw_rectangle_rounded(self.drive_report_btn_rect, 0.3, 10, rl.Color(38, 52, 82, 255))
-    rl.draw_rectangle_rounded_lines_ex(self.drive_report_btn_rect, 0.3, 10, 2, rl.Color(59, 130, 246, 255))
+    rl.draw_rectangle_rounded(self.drive_report_btn_rect, 0.22, 10, rl.Color(*HMI.SURFACE_RAISED))
+    rl.draw_rectangle_rounded_lines_ex(self.drive_report_btn_rect, 0.22, 10, 2, rl.Color(*HMI.EMBER_500))
     report_label = "주행 리포트"
     report_sz = measure_text_cached(font, report_label, 34)
     rx = self.drive_report_btn_rect.x + (self.drive_report_btn_rect.width - report_sz.x) // 2
     ry = self.drive_report_btn_rect.y + (self.drive_report_btn_rect.height - report_sz.y) // 2
-    rl.draw_text_ex(font, report_label, rl.Vector2(int(rx), int(ry)), 34, 0, rl.WHITE)
+    rl.draw_text_ex(font, report_label, rl.Vector2(int(rx), int(ry)), 34, 0, rl.Color(*HMI.IVORY_50))
 
     # Version text (right aligned)
     if self.update_available or self.alert_count > 0:

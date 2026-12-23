@@ -1,6 +1,7 @@
 import time
 import pyray as rl
 from openpilot.common.params import Params
+from openpilot.selfdrive.ui import hmi_tokens as HMI
 from openpilot.system.ui.lib.application import gui_app, FontWeight
 from openpilot.system.ui.lib.text_measure import measure_text_cached
 from openpilot.system.ui.widgets import Widget
@@ -116,30 +117,30 @@ class View3dButton(Widget):
     is_compact = draw_rect.width < 120
 
     if self._view_mode == VIEW_MODE_VR:
-      bg_color = rl.Color(16, 36, 78, 240) if not self.is_pressed else rl.Color(26, 54, 110, 250)
-      border_color = rl.Color(75, 145, 255, 255)
+      bg_color = rl.Color(*HMI.with_alpha((16, 25, 21, 255), 235)) if not self.is_pressed else rl.Color(24, 38, 32, 245)
+      border_color = rl.Color(*HMI.SAGE_500)
       main_text = "AR VIEW" if not is_compact else "AR"
       sub_text = "VR ON" if not is_compact else "VR"
-      main_color = rl.Color(125, 185, 255, 255)
-      sub_color = rl.Color(185, 220, 255, 240)
+      main_color = rl.Color(*HMI.SAGE_LIGHT_FG)
+      sub_color = rl.Color(*HMI.IVORY_200)
     elif self._view_mode == VIEW_MODE_3D:
-      bg_color = rl.Color(10, 48, 80, 240) if not self.is_pressed else rl.Color(18, 70, 115, 250)
-      border_color = rl.Color(0, 255, 180, 255)
+      bg_color = rl.Color(*HMI.with_alpha((26, 20, 16, 255), 235)) if not self.is_pressed else rl.Color(39, 28, 20, 245)
+      border_color = rl.Color(*HMI.EMBER_500)
       main_text = "VR VIEW" if not is_compact else "VR"
       sub_text = "3D ON" if not is_compact else "3D"
-      main_color = rl.Color(0, 255, 180, 255)
-      sub_color = rl.Color(0, 220, 255, 240)
+      main_color = rl.Color(*HMI.EMBER_LIGHT_FG)
+      sub_color = rl.Color(*HMI.IVORY_200)
     else:
-      bg_color = rl.Color(18, 24, 34, 230) if not self.is_pressed else rl.Color(34, 44, 58, 245)
-      border_color = rl.Color(0, 210, 255, 230)
+      bg_color = rl.Color(*HMI.with_alpha(HMI.CHARCOAL_900, 225)) if not self.is_pressed else rl.Color(*HMI.with_alpha(HMI.SURFACE_RAISED, 245))
+      border_color = rl.Color(*HMI.BORDER_DEFAULT)
       main_text = "3D VIEW" if not is_compact else "3D"
       sub_text = "AR ON" if not is_compact else "AR"
-      main_color = rl.Color(0, 230, 255, 255)
-      sub_color = rl.Color(200, 215, 235, 220)
+      main_color = rl.Color(*HMI.IVORY_50)
+      sub_color = rl.Color(*HMI.IVORY_500)
 
-    # Rounded pill box
-    rl.draw_rectangle_rounded(draw_rect, 0.28, 8, bg_color)
-    rl.draw_rectangle_rounded_lines_ex(draw_rect, 0.28, 8, 2.5, border_color)
+    # Rounded card button
+    rl.draw_rectangle_rounded(draw_rect, 0.22, 8, bg_color)
+    rl.draw_rectangle_rounded_lines_ex(draw_rect, 0.22, 8, 2.0, border_color)
 
     if is_compact:
       font_size = 17
@@ -200,18 +201,18 @@ class VrCameraPresetButton(Widget):
     draw_rect = rect if rect is not None else self._rect
     is_compact = draw_rect.width < 120
     if self._bird_mode:
-      bg_color = rl.Color(10, 56, 64, 240) if not self.is_pressed else rl.Color(16, 78, 88, 250)
-      border_color = rl.Color(52, 211, 153, 255)
+      bg_color = rl.Color(*HMI.with_alpha(HMI.EMBER_SOFT_BG, 235)) if not self.is_pressed else rl.Color(55, 28, 12, 248)
+      border_color = rl.Color(*HMI.EMBER_500)
       label = "BIRD" if is_compact else "BIRD VIEW"
-      text_color = rl.Color(110, 231, 183, 255)
+      text_color = rl.Color(*HMI.EMBER_LIGHT_FG)
     else:
-      bg_color = rl.Color(18, 28, 48, 235) if not self.is_pressed else rl.Color(30, 46, 76, 245)
-      border_color = rl.Color(96, 165, 250, 220)
+      bg_color = rl.Color(*HMI.with_alpha(HMI.CHARCOAL_900, 225)) if not self.is_pressed else rl.Color(*HMI.with_alpha(HMI.SURFACE_RAISED, 245))
+      border_color = rl.Color(*HMI.BORDER_STRONG)
       label = "CHASE" if is_compact else "CHASE VIEW"
-      text_color = rl.Color(191, 219, 254, 255)
+      text_color = rl.Color(*HMI.IVORY_50)
 
-    rl.draw_rectangle_rounded(draw_rect, 0.35, 8, bg_color)
-    rl.draw_rectangle_rounded_lines_ex(draw_rect, 0.35, 8, 2.0, border_color)
+    rl.draw_rectangle_rounded(draw_rect, 0.28, 8, bg_color)
+    rl.draw_rectangle_rounded_lines_ex(draw_rect, 0.28, 8, 2.0, border_color)
     font_size = 12 if is_compact else 24
     sz = measure_text_cached(self._font_bold, label, font_size)
     tx = draw_rect.x + (draw_rect.width - sz.x) * 0.5

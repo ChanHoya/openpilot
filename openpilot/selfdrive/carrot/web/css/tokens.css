@@ -4,7 +4,7 @@
   /* Default interactive controls are boxed.
      --r-round is reserved for explicitly semantic shapes only:
      FABs, switches, badges, status dots, and circular icon controls. */
-  --control-radius: var(--r-sm);
+  --control-radius: var(--r-md);
   --control-min-height: 44px;
 
   /* Shared menu trigger and hamburger glyph. Dropdown surfaces keep their own
@@ -19,9 +19,9 @@
      - Bottom sheets on narrow portrait screens.
      - Value grids for short numeric or code choices.
      - Action lists for commands and destructive choices.
-     - Fully rounded shapes are reserved for semantic controls. */
+     - Crisp instrument-panel corners per Warm Graphite & Ember v1. */
   --dialog-sheet-radius: 16px;
-  --dialog-sheet-radius-mobile: 18px;
+  --dialog-sheet-radius-mobile: 16px;
   --dialog-control-radius: var(--control-radius);
   --dialog-choice-radius: var(--control-radius);
   --dialog-sheet-width: 420px;
@@ -44,7 +44,7 @@
   --drive-layout-preview-landscape-aspect: 16 / 7;
   --drive-layout-preview-divider-size: 4px;
   --drive-layout-segment-height: 34px;
-  --drive-layout-area-1-surface: color-mix(in srgb, var(--md-info) 16%, var(--md-surface-cont-h));
+  --drive-layout-area-1-surface: color-mix(in srgb, var(--md-primary) 16%, var(--md-surface-cont-h));
   --drive-layout-area-2-surface: color-mix(in srgb, var(--md-success) 14%, var(--md-surface-cont-h));
 
   /* ── On-screen keyboard ───────────────────────────────────────
@@ -58,20 +58,16 @@
 
   /* ── Popup surface ────────────────────────────────────────────
      One surface for every floating popup (dialog sheet, dropdown
-     menu, popover) so they share background / border / shadow /
-     radius / backdrop. Values equal the existing dialog sheet, so
-     dialogs are unchanged — only non-dialog popups (e.g. the
-     dropdown menu) are pulled onto this surface. Size stays per
-     component (width/height are NOT tokenized here). */
-  --popup-bg: color-mix(in srgb, var(--md-surface-cont) 96%, #000);
-  --popup-border-color: color-mix(in srgb, var(--md-stroke-soft) 92%, transparent);
+     menu, popover) aligned to Warm Graphite & Ember v1. */
+  --popup-bg: #100f0e;
+  --popup-border-color: #42413f;
   --popup-radius: var(--dialog-sheet-radius);
   --popup-shadow: var(--shadow-4);
-  --popup-backdrop: color-mix(in srgb, #000 62%, transparent);
+  --popup-backdrop: rgba(6, 9, 7, 0.66);
   --popup-item-radius: var(--control-radius);
-  --popup-item-border: color-mix(in srgb, var(--md-outline-var) 46%, transparent);
+  --popup-item-border: color-mix(in srgb, var(--md-outline-var) 72%, transparent);
   --popup-item-bg: var(--md-surface-cont);
-  --popup-item-active-border: color-mix(in srgb, var(--md-primary) 56%, var(--md-stroke-soft));
+  --popup-item-active-border: color-mix(in srgb, var(--md-primary) 58%, var(--md-stroke-soft));
   --popup-item-active-bg: var(--md-primary-state);
 
   --drive-layer-surface: 0;
@@ -86,27 +82,23 @@
   --drive-layer-resize: 65;
   --drive-layer-transport: 70;
   --drive-layer-panel: 90;
-  --carrot-navi-pane-bg: #090d12;
+  --carrot-navi-pane-bg: #080707;
   --carrot-navi-divider-handle-width: 8px;
   --carrot-navi-divider-handle-height: 84px;
 
   /* ── Toast / Snackbar ──────────────────────────────────────────
-     One surface design for every app toast (showAppToast → .app-toast).
-     Values match the carrot-web-push reference exactly (style.css
-     .toast / .toast-ic). The round icon carries the tone color; the
-     message text stays white so toasts differ only by glyph/color.
-     Default tone == reference "info" (blue i). */
-  --toast-bg: #1b222c;                       /* reference --surface-higher */
-  --toast-fg: #fff;
-  --toast-border: rgba(120, 129, 145, 0.22);
-  --toast-radius: 16px;
-  --toast-shadow: 0 16px 42px rgba(0, 0, 0, 0.55);
+     Aligned to Warm Graphite & Ember v1 (quiet surface, crisp radius, semantic tone icon). */
+  --toast-bg: #1b1a19;
+  --toast-fg: #f7f5f3;
+  --toast-border: #42413f;
+  --toast-radius: 12px;
+  --toast-shadow: var(--shadow-3);
   --toast-icon-size: 24px;
-  --toast-icon-fg: #0c0f14;
-  --toast-icon-default: #6ea8ff;             /* same as info */
-  --toast-icon-info: #6ea8ff;
-  --toast-icon-success: #3fef7d;
-  --toast-icon-warn: #ffb06d;                /* reference --orange */
-  --toast-icon-error: #ff6b6b;               /* reference --error */
+  --toast-icon-fg: #100f0e;
+  --toast-icon-default: #ffa77c;
+  --toast-icon-info: #ffa77c;
+  --toast-icon-success: #7bd7b1;
+  --toast-icon-warn: #f2cf7c;
+  --toast-icon-error: #f49e97;
 
 }

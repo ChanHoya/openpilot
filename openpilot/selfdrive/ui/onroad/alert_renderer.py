@@ -2,6 +2,7 @@ import time
 import pyray as rl
 from dataclasses import dataclass
 from openpilot.cereal import messaging, log
+from openpilot.selfdrive.ui import hmi_tokens as HMI
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.hardware import TICI
 from openpilot.system.ui.lib.application import gui_app, FontWeight, TextAlignment, TextAlignmentVertical
@@ -16,7 +17,7 @@ AlertStatus = log.SelfdriveState.AlertStatus
 ALERT_MARGIN = 40
 ALERT_PADDING = 60
 ALERT_LINE_SPACING = 45
-ALERT_BORDER_RADIUS = 30
+ALERT_BORDER_RADIUS = 16
 
 ALERT_FONT_SMALL = 66
 ALERT_FONT_MEDIUM = 74
@@ -30,11 +31,23 @@ ALERT_HEIGHTS = {
 SELFDRIVE_STATE_TIMEOUT = 5  # Seconds
 SELFDRIVE_UNRESPONSIVE_TIMEOUT = 10  # Seconds
 
-# Constants
+# Canonical CarrotPilot HMI alert colors (Charcoal / Amber / Crimson-950)
 ALERT_COLORS = {
-  AlertStatus.normal: rl.Color(0x15, 0x15, 0x15, 20),      # #151515 with alpha 0xF1 -> 20
-  AlertStatus.userPrompt: rl.Color(0xDA, 0x6F, 0x25, 20),  # #DA6F25 with alpha 0xF1 -> 20
-  AlertStatus.critical: rl.Color(0xC9, 0x22, 0x31, 20),    # #C92231 with alpha 0xF1 -> 20
+  AlertStatus.normal: rl.Color(*HMI.with_alpha(HMI.CHARCOAL_900, 224)),
+  AlertStatus.userPrompt: rl.Color(26, 22, 16, 232),
+  AlertStatus.critical: rl.Color(*HMI.with_alpha(HMI.CRIMSON_950, 238)),
+}
+
+ALERT_BORDER_COLORS = {
+  AlertStatus.normal: rl.Color(*HMI.BORDER_DEFAULT),
+  AlertStatus.userPrompt: rl.Color(*HMI.AMBER_500),
+  AlertStatus.critical: rl.Color(*HMI.CRIMSON_500),
+}
+
+ALERT_TITLE_COLORS = {
+  AlertStatus.normal: rl.Color(*HMI.IVORY_50),
+  AlertStatus.userPrompt: rl.Color(*HMI.AMBER_500),
+  AlertStatus.critical: rl.Color(*HMI.IVORY_50),
 }
 
 
@@ -140,21 +153,26 @@ class AlertRenderer(Widget):
 
   def _draw_background(self, rect: rl.Rectangle, alert: Alert) -> None:
     color = ALERT_COLORS.get(alert.status, ALERT_COLORS[AlertStatus.normal])
+    border_color = ALERT_BORDER_COLORS.get(alert.status, ALERT_BORDER_COLORS[AlertStatus.normal])
 
     if alert.size != AlertSize.full:
       roundness = ALERT_BORDER_RADIUS / (min(rect.width, rect.height) / 2)
       rl.draw_rectangle_rounded(rect, roundness, 10, color)
+      rl.draw_rectangle_rounded_lines_ex(rect, roundness, 10, 4.0, border_color)
     else:
       rl.draw_rectangle_rec(rect, color)
+      rl.draw_rectangle_lines_ex(rect, 12.0, border_color)
 
   def _draw_text(self, rect: rl.Rectangle, alert: Alert) -> None:
+    title_color = ALERT_TITLE_COLORS.get(alert.status, rl.Color(*HMI.IVORY_50))
+    sub_color = rl.Color(*HMI.IVORY_200)
     if alert.size == AlertSize.small:
-      self._draw_centered(alert.text1, rect, self.font_bold, ALERT_FONT_MEDIUM)
+      self._draw_centered(alert.text1, rect, self.font_bold, ALERT_FONT_MEDIUM, color=title_color)
 
     elif alert.size == AlertSize.mid:
-      self._draw_centered(alert.text1, rect, self.font_bold, ALERT_FONT_BIG, center_y=False)
+      self._draw_centered(alert.text1, rect, self.font_bold, ALERT_FONT_BIG, center_y=False, color=title_color)
       rect.y += ALERT_FONT_BIG + ALERT_LINE_SPACING
-      self._draw_centered(alert.text2, rect, self.font_regular, ALERT_FONT_SMALL, center_y=False)
+      self._draw_centered(alert.text2, rect, self.font_regular, ALERT_FONT_SMALL, center_y=False, color=sub_color)
 
     else:
       is_long = len(alert.text1) > 15

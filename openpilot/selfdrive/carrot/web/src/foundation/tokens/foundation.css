@@ -1,4 +1,4 @@
-/* Stable design scales shared by every Carrot web surface. */
+/* Stable design scales shared by every Carrot web surface (Warm Graphite & Ember v1). */
 :root {
   --sp-xs: 4px;
   --sp-sm: 8px;
@@ -7,22 +7,43 @@
   --sp-xl: 24px;
   --sp-2xl: 32px;
 
+  --cw-space-1: 4px;
+  --cw-space-2: 8px;
+  --cw-space-3: 12px;
+  --cw-space-4: 16px;
+  --cw-space-5: 20px;
+  --cw-space-6: 24px;
+  --cw-space-7: 32px;
+  --cw-space-8: 40px;
+  --cw-space-9: 48px;
+  --cw-space-10: 64px;
+
+  /* Instrument-panel radius ladder matching CarrotPilot_web_component */
   --r-xs: 4px;
-  --r-sm: 8px;
-  --r-md: 12px;
-  --r-lg: 16px;
-  --r-xl: 28px;
-  --r-2xl: 32px;
+  --r-sm: 6px;
+  --r-md: 8px;
+  --r-lg: 12px;
+  --r-xl: 16px;
+  --r-2xl: 16px;
   --r-round: 999px;
 
-  --motion-instant: 80ms;
-  --motion-quick: 140ms;
+  --cw-radius-none: 0px;
+  --cw-radius-sm: 2px;
+  --cw-radius-md: 4px;
+  --cw-radius-lg: 6px;
+  --cw-radius-xl: 8px;
+  --cw-radius-2xl: 12px;
+  --cw-radius-3xl: 16px;
+  --cw-radius-full: 6px;
+
+  --motion-instant: 90ms;
+  --motion-quick: 120ms;
   --motion-base: 180ms;
-  --motion-medium: 240ms;
-  --motion-long: 380ms;
-  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
-  --ease-emphasized: cubic-bezier(0.2, 0, 0, 1);
-  --ease-emphasized-accelerate: cubic-bezier(0.3, 0, 0.8, 0.15);
+  --motion-medium: 260ms;
+  --motion-long: 320ms;
+  --ease-standard: cubic-bezier(0.2, 0.7, 0.2, 1);
+  --ease-emphasized: cubic-bezier(0.2, 0.9, 0.1, 1);
+  --ease-emphasized-accelerate: cubic-bezier(0.4, 0, 1, 1);
   --ease-linear: linear;
 
   --z-base: 1;
@@ -35,8 +56,8 @@
   --z-toast: 200;
   --z-overlay: 220;
 
-  --font-sans: "Roboto", system-ui, -apple-system, sans-serif;
-  --font-mono: ui-monospace, "Roboto Mono", SFMono-Regular, Menlo, monospace;
+  --font-sans: "Pretendard Variable", "Pretendard", -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", sans-serif;
+  --font-mono: ui-monospace, "SFMono-Regular", "Cascadia Mono", Consolas, "Liberation Mono", monospace;
   --fs-headline: 24px;
   --fs-title-lg: 20px;
   --fs-title-md: 18px;

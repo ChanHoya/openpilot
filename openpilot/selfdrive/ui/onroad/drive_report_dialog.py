@@ -17,6 +17,7 @@ from openpilot.selfdrive.carrot.drive_report import (
   normalize_gear_shifter,
 )
 from openpilot.selfdrive.carrot.model_health import ModelHealthStore, default_model_health, short_checkpoint
+from openpilot.selfdrive.ui import hmi_tokens as HMI
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.ui.lib.application import (
   FontWeight,
@@ -35,29 +36,29 @@ ICON_STEER = "icons/drive_report_steer.png"
 ICON_GAS = "icons/drive_report_gas.png"
 ICON_BRAKE = "icons/drive_report_brake.png"
 
-# Approved 3-color semantic system matching the Parking report simulation
-COLOR_AUTO = rl.Color(34, 197, 94, 255)        # 자동주행 (Green #22C55E)
-COLOR_STEER = rl.Color(245, 158, 11, 255)      # 수동조향 (Amber #F59E0B)
-COLOR_PEDAL = rl.Color(59, 130, 246, 255)      # 수동페달 (Blue #3B82F6)
-COLOR_PEDAL_LIGHT = rl.Color(96, 165, 250, 255)
-COLOR_BRAKE_ACTIVE = rl.Color(239, 68, 68, 255)
-COLOR_DANGER = rl.Color(239, 68, 68, 255)
+# Warm Graphite & Ember semantic system matching CarrotPilot Design System
+COLOR_AUTO = rl.Color(*HMI.SAGE_500)             # 자동주행 (Sage #42C285)
+COLOR_STEER = rl.Color(*HMI.AMBER_500)           # 수동조향 (Amber #F5C84C)
+COLOR_PEDAL = rl.Color(*HMI.EMBER_500)           # 수동페달 (Ember #F0823E)
+COLOR_PEDAL_LIGHT = rl.Color(*HMI.EMBER_LIGHT_FG)
+COLOR_BRAKE_ACTIVE = rl.Color(*HMI.CRIMSON_500)
+COLOR_DANGER = rl.Color(*HMI.CRIMSON_500)
 
-BG_BACKDROP = rl.Color(7, 11, 20, 224)
-BG_PANEL = rl.Color(17, 24, 39, 252)
-BG_RAIL = rl.Color(13, 19, 32, 255)
-BG_CARD = rl.Color(26, 36, 59, 255)
-BG_CARD_ALT = rl.Color(22, 31, 51, 255)
-BORDER_SUBTLE = rl.Color(47, 63, 94, 255)
-BORDER_ACTIVE = rl.Color(59, 130, 246, 255)
+BG_BACKDROP = rl.Color(*HMI.with_alpha(HMI.CHARCOAL_950, 224))
+BG_PANEL = rl.Color(*HMI.with_alpha(HMI.CHARCOAL_900, 252))
+BG_RAIL = rl.Color(*HMI.CHARCOAL_950)
+BG_CARD = rl.Color(*HMI.SURFACE_RAISED)
+BG_CARD_ALT = rl.Color(*HMI.SURFACE_ALT)
+BORDER_SUBTLE = rl.Color(*HMI.BORDER_SUBTLE)
+BORDER_ACTIVE = rl.Color(*HMI.EMBER_500)
 
-TEXT_PRIMARY = rl.Color(241, 245, 249, 255)
-TEXT_MUTED = rl.Color(148, 163, 184, 255)
-TEXT_DIM = rl.Color(100, 116, 139, 255)
+TEXT_PRIMARY = rl.Color(*HMI.IVORY_50)
+TEXT_MUTED = rl.Color(*HMI.IVORY_200)
+TEXT_DIM = rl.Color(*HMI.IVORY_500)
 
-BTN_DEFAULT = rl.Color(38, 52, 82, 255)
-BTN_PRIMARY = rl.Color(37, 99, 235, 255)
-BTN_DISABLED = rl.Color(42, 49, 66, 255)
+BTN_DEFAULT = rl.Color(*HMI.SURFACE_RAISED)
+BTN_PRIMARY = rl.Color(*HMI.EMBER_SOFT_BG)
+BTN_DISABLED = rl.Color(*HMI.BORDER_SUBTLE)
 
 HISTORY_PER_PAGE = 5
 
@@ -180,9 +181,9 @@ class DriveReportMiniHud:
     y = viewport.y + viewport.height - box_h - margin_b
     self.rect = rl.Rectangle(x, y, box_w, box_h)
 
-    rl.draw_rectangle_rounded(self.rect, 0.12, 10, rl.Color(11, 17, 30, 210))
+    rl.draw_rectangle_rounded(self.rect, 0.10, 10, rl.Color(*HMI.with_alpha(HMI.CHARCOAL_900, 215)))
     rl.draw_rectangle_rounded_lines_ex(
-      self.rect, 0.12, 10, max(1.0, 1.5 * s), rl.Color(62, 82, 120, 210)
+      self.rect, 0.10, 10, max(1.0, 1.5 * s), rl.Color(*HMI.with_alpha(HMI.BORDER_DEFAULT, 200))
     )
 
     stats = live_stats or {}
@@ -602,7 +603,7 @@ class DriveReportDialog(Widget):
 
       badge_txt = health_badge if idx == 3 else sub
       badge_col = (
-        rl.Color(219, 234, 254, 255)
+        COLOR_PEDAL_LIGHT
         if active
         else (_health_status_color(str(health_snap.get("status") or "")) if idx == 3 and health_badge in ("PASS", "WARN", "FAIL", "점검중") else TEXT_DIM)
       )
@@ -611,7 +612,7 @@ class DriveReportDialog(Widget):
         rl.Rectangle(rect.x + 20.0 * s, rect.y + 10.0 * s, rect.width - 156.0 * s, 36.0 * s),
         title,
         int(27 * s),
-        rl.WHITE if active else TEXT_PRIMARY,
+        COLOR_PEDAL_LIGHT if active else TEXT_PRIMARY,
         FontWeight.BOLD,
         TextAlignment.LEFT,
       )
@@ -619,7 +620,7 @@ class DriveReportDialog(Widget):
         rl.Rectangle(rect.x + 20.0 * s, rect.y + 48.0 * s, rect.width - 40.0 * s, 28.0 * s),
         f"페이지 {idx + 1} / {len(NAV_TABS)}",
         int(21 * s),
-        rl.Color(219, 234, 254, 255) if active else TEXT_MUTED,
+        TEXT_MUTED,
         FontWeight.NORMAL,
         TextAlignment.LEFT,
       )
@@ -636,11 +637,11 @@ class DriveReportDialog(Widget):
     self._btn_history = rl.Rectangle(rx, rail.y + rail.height - 96.0 * s, rw, 68.0 * s)
     if self._history_mode:
       fill_col = BTN_PRIMARY
-      border_col = COLOR_PEDAL_LIGHT
-      txt_col = rl.WHITE
+      border_col = BORDER_ACTIVE
+      txt_col = COLOR_PEDAL_LIGHT
       btn_txt = "현재 리포트 보기"
     else:
-      fill_col = rl.Color(20, 62, 42, 255)
+      fill_col = rl.Color(*HMI.SURFACE_RAISED)
       border_col = COLOR_AUTO
       txt_col = COLOR_AUTO
       btn_txt = f"저장 목록 ({len(self._history_entries)}건)"
@@ -760,7 +761,8 @@ class DriveReportDialog(Widget):
               TEXT_PRIMARY if next_enabled else TEXT_DIM, FontWeight.BOLD, TextAlignment.CENTER)
 
     rl.draw_rectangle_rounded(self._btn_done, 0.2, 8, BTN_PRIMARY)
-    gui_label(self._btn_done, "확인 · 닫기", int(30 * s), rl.WHITE, FontWeight.BOLD, TextAlignment.CENTER)
+    rl.draw_rectangle_rounded_lines_ex(self._btn_done, 0.2, 8, max(1.0, 2.0 * s), BORDER_ACTIVE)
+    gui_label(self._btn_done, "확인 · 닫기", int(30 * s), COLOR_PEDAL_LIGHT, FontWeight.BOLD, TextAlignment.CENTER)
 
   def _render_history_list(self, body: rl.Rectangle, s: float) -> None:
     self._history_row_rects = []
@@ -836,12 +838,13 @@ class DriveReportDialog(Widget):
       )
 
       action_rect = rl.Rectangle(row.x + row.width - 216.0 * s, row.y + (row.height - 68.0 * s) * 0.5, 192.0 * s, 68.0 * s)
-      rl.draw_rectangle_rounded(action_rect, 0.22, 8, BTN_PRIMARY if not is_cur else rl.Color(20, 62, 42, 255))
+      rl.draw_rectangle_rounded(action_rect, 0.22, 8, BTN_PRIMARY if not is_cur else rl.Color(*HMI.SURFACE_RAISED))
+      rl.draw_rectangle_rounded_lines_ex(action_rect, 0.22, 8, max(1.0, 1.5 * s), BORDER_ACTIVE if not is_cur else COLOR_AUTO)
       gui_label(
         action_rect,
         "현재 표시중" if is_cur else "불러오기 >",
         int(27 * s),
-        rl.WHITE if not is_cur else COLOR_AUTO,
+        COLOR_PEDAL_LIGHT if not is_cur else COLOR_AUTO,
         FontWeight.BOLD,
         TextAlignment.CENTER,
       )
@@ -1290,11 +1293,12 @@ class DriveReportDialog(Widget):
       96.0 * s,
     )
     rl.draw_rectangle_rounded(self._btn_page3_history, 0.2, 8, BTN_PRIMARY)
+    rl.draw_rectangle_rounded_lines_ex(self._btn_page3_history, 0.2, 8, max(1.0, 2.0 * s), BORDER_ACTIVE)
     gui_label(
       self._btn_page3_history,
       "저장 목록 >",
       int(30 * s),
-      rl.WHITE,
+      COLOR_PEDAL_LIGHT,
       FontWeight.BOLD,
       TextAlignment.CENTER,
     )

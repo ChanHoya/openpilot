@@ -3,7 +3,7 @@ import numpy as np
 import pyray as rl
 from openpilot.cereal import log, messaging
 from msgq.visionipc import VisionStreamType
-from openpilot.selfdrive.ui import UI_BORDER_SIZE
+from openpilot.selfdrive.ui import UI_BORDER_SIZE, hmi_tokens as HMI
 from openpilot.selfdrive.ui.carrot_param_cache import BorderParamSnapshot, TimedSnapshotCache, read_border_params
 from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus
 from openpilot.selfdrive.ui.onroad.alert_renderer import AlertRenderer
@@ -40,9 +40,9 @@ WIDE_CAM = VisionStreamType.VISION_STREAM_WIDE_ROAD
 DEFAULT_DEVICE_CAMERA = DEVICE_CAMERAS["tici", "ar0231"]
 
 BORDER_COLORS = {
-  UIStatus.DISENGAGED: rl.Color(0x12, 0x28, 0x39, 0xFF),  # Blue for disengaged state
-  UIStatus.OVERRIDE: rl.Color(0x89, 0x92, 0x8D, 0xFF),  # Gray for override state
-  UIStatus.ENGAGED: rl.Color(0x16, 0x7F, 0x40, 0xFF),  # Green for engaged state
+  UIStatus.DISENGAGED: rl.Color(*HMI.BORDER_DISENGAGED),  # Quiet Charcoal when disengaged
+  UIStatus.OVERRIDE: rl.Color(*HMI.BORDER_OVERRIDE),      # Warm Ivory-dim when driver overrides
+  UIStatus.ENGAGED: rl.Color(*HMI.ENGAGED),               # Ember #F0823E when Carrot engaged
 }
 
 WIDE_CAM_MAX_SPEED = 10.0  # m/s (22 mph)
@@ -166,7 +166,8 @@ class AugmentedRoadView(CameraView):
     is_view_3d = self._view_3d_button.view_3d_mode
     is_vr = view_mode == VIEW_MODE_VR
     is_virtual = is_view_3d or is_vr
-    vr_bird_mode = bool(is_vr and self._vr_cam_button.bird_mode)
+    vr_cam_btn = getattr(self, "_vr_cam_button", None)
+    vr_bird_mode = bool(is_vr and vr_cam_btn is not None and vr_cam_btn.bird_mode)
     if self._suppress_camera_for_cluster:
       rl.draw_rectangle_rec(self._content_rect, rl.BLACK)
     elif is_vr:
@@ -211,10 +212,11 @@ class AugmentedRoadView(CameraView):
       self._content_rect.y + (self._content_rect.height - btn_h) / 2 - btn_h - 24,
     )
     self._view_3d_button.render(rl.Rectangle(btn_x, btn_y, btn_w, btn_h))
-    if is_vr:
-      self._vr_cam_button.render(rl.Rectangle(btn_x, btn_y - 68, btn_w, 56))
-    else:
-      self._vr_cam_button.set_rect(rl.Rectangle(0, 0, 0, 0))
+    if vr_cam_btn is not None:
+      if is_vr:
+        vr_cam_btn.render(rl.Rectangle(btn_x, btn_y - 68, btn_w, 56))
+      else:
+        vr_cam_btn.set_rect(rl.Rectangle(0, 0, 0, 0))
 
     mini_hud = getattr(self, "_drive_report_mini_hud", None)
     tracker = getattr(self, "_drive_report_tracker", None)
@@ -497,16 +499,16 @@ class AugmentedRoadView(CameraView):
     if switching:
       base_name = model_badge.split(" · ")[0]
       label = f"{base_name} · 전환 중..."
-      fill = rl.Color(35, 42, 58, 235)
-      border = rl.Color(120, 180, 255, 240)
+      fill = rl.Color(*HMI.with_alpha(HMI.SURFACE_RAISED, 238))
+      border = rl.Color(*HMI.AMBER_500)
     elif long_mode == LONGITUDINAL_MODE_STOCK_10:
       label = model_badge
-      fill = rl.Color(18, 52, 42, 232)
-      border = rl.Color(52, 211, 153, 240)
+      fill = rl.Color(*HMI.with_alpha(HMI.CHARCOAL_900, 235))
+      border = rl.Color(*HMI.SAGE_500)
     else:
       label = model_badge
-      fill = rl.Color(24, 34, 48, 232)
-      border = rl.Color(245, 166, 35, 235)
+      fill = rl.Color(*HMI.with_alpha(HMI.CHARCOAL_900, 235))
+      border = rl.Color(*HMI.EMBER_500)
 
     try:
       text_w = float(measure_text_cached(gui_app.font(FontWeight.BOLD), label, font_size).x)
@@ -520,14 +522,14 @@ class AugmentedRoadView(CameraView):
     pill_y = y + 2.0
     pill_rect = rl.Rectangle(pill_x, pill_y, pill_w, pill_h)
 
-    rl.draw_rectangle_rounded(pill_rect, 0.45, 8, fill)
-    rl.draw_rectangle_rounded_lines_ex(pill_rect, 0.45, 8, 2.0, border)
+    rl.draw_rectangle_rounded(pill_rect, 0.28, 8, fill)
+    rl.draw_rectangle_rounded_lines_ex(pill_rect, 0.28, 8, 2.5, border)
     draw_text_ui_style(
       label,
       pill_x + pill_w / 2.0,
       pill_y + (pill_h - font_size) / 2.0 - 1.0,
       font_size,
-      rl.WHITE,
+      rl.Color(*HMI.IVORY_50),
       align="center_top",
       y_offset=0.0,
     )
@@ -545,11 +547,11 @@ class AugmentedRoadView(CameraView):
       draw_w = min(logo_d - 20.0, fit_h * float(tex.width) / float(tex.height))
       draw_h = draw_w * float(tex.height) / float(tex.width)
       if switching:
-        tint = rl.Color(170, 210, 255, 190)
+        tint = rl.Color(*HMI.with_alpha(HMI.AMBER_500, 210))
       elif long_mode == LONGITUDINAL_MODE_STOCK_10:
-        tint = rl.Color(235, 255, 248, 255)
+        tint = rl.Color(*HMI.IVORY_50)
       else:
-        tint = rl.Color(255, 176, 46, 255)
+        tint = rl.Color(*HMI.EMBER_450)
       rl.draw_texture_pro(
         tex,
         rl.Rectangle(0.0, 0.0, float(tex.width), float(tex.height)),
@@ -998,12 +1000,14 @@ class AugmentedRoadView(CameraView):
       bottom_color
     )
 
-    # ---------- blinkers ----------
+    # ---------- blinkers (Sage #42C285 per HMI side-light tokens) ----------
+    blinker_on = rl.Color(*HMI.SAGE_500)
+    blinker_off = rl.Color(*HMI.CHARCOAL_950)
     rl.draw_rectangle_rounded(
       left_blink_rect,
       roundness,
       segments,
-      rl.ORANGE if left_blink else rl.BLACK
+      blinker_on if left_blink else blinker_off
     )
     rl.draw_rectangle_rounded_lines_ex(
       left_blink_rect,
@@ -1017,7 +1021,7 @@ class AugmentedRoadView(CameraView):
       right_blink_rect,
       roundness,
       segments,
-      rl.ORANGE if right_blink else rl.BLACK
+      blinker_on if right_blink else blinker_off
     )
     rl.draw_rectangle_rounded_lines_ex(
       right_blink_rect,
@@ -1026,6 +1030,22 @@ class AugmentedRoadView(CameraView):
       1.0,
       top_color
     )
+
+    # ---------- lightweight inner edge glow strips (top=steer, bottom=cruise, sides=blinker) ----------
+    inner_x = int(x + thickness)
+    inner_y = int(y + thickness)
+    inner_w = max(1, int(w - 2.0 * thickness))
+    inner_h = max(1, int(h - 2.0 * thickness))
+    if ui_state.lat_active or car_state.steeringPressed:
+      g_top = rl.Color(top_color.r, top_color.g, top_color.b, 95)
+      rl.draw_rectangle_gradient_v(inner_x, inner_y, inner_w, 10, g_top, rl.BLANK)
+    if ui_state.status in (UIStatus.ENGAGED, UIStatus.OVERRIDE):
+      g_bot = rl.Color(bottom_color.r, bottom_color.g, bottom_color.b, 95)
+      rl.draw_rectangle_gradient_v(inner_x, inner_y + inner_h - 10, inner_w, 10, rl.BLANK, g_bot)
+    if left_blink:
+      rl.draw_rectangle_gradient_h(inner_x, inner_y, 18, inner_h, rl.Color(*HMI.with_alpha(HMI.SAGE_500, 110)), rl.BLANK)
+    if right_blink:
+      rl.draw_rectangle_gradient_h(inner_x + inner_w - 18, inner_y, 18, inner_h, rl.BLANK, rl.Color(*HMI.with_alpha(HMI.SAGE_500, 110)))
 
     # ---------- text ----------
     text_margin = 30.0
@@ -1080,19 +1100,20 @@ class AugmentedRoadView(CameraView):
     bottom_right = border_params.bottom_right
 
     # text positions
+    ivory_sec = rl.Color(*HMI.IVORY_200)
     top_text_y = y + line_margin
     bottom_text_y = bottom_y + bottom_h - font_size - 2
     self._draw_top_center_mode_button(x, y, w, model_badge, raw_top, font_size)
-    draw_text_ui_style(top_left, x + text_margin, top_text_y, font_size, rl.WHITE,
+    draw_text_ui_style(top_left, x + text_margin, top_text_y, font_size, ivory_sec,
                        align="left_top", y_offset=0.0)
-    draw_text_ui_style(top_right, x + w - text_margin, top_text_y, font_size, rl.WHITE,
+    draw_text_ui_style(top_right, x + w - text_margin, top_text_y, font_size, ivory_sec,
                        align="right_top", y_offset=0.0)
 
-    draw_text_ui_style(bottom, x + w / 2.0, bottom_text_y, font_size, rl.WHITE,
+    draw_text_ui_style(bottom, x + w / 2.0, bottom_text_y, font_size, ivory_sec,
                        align="center_top", y_offset=0.0)
-    draw_text_ui_style(bottom_left, x + text_margin, bottom_text_y, font_size, rl.WHITE,
+    draw_text_ui_style(bottom_left, x + text_margin, bottom_text_y, font_size, ivory_sec,
                        align="left_top", y_offset=0.0)
-    draw_text_ui_style(bottom_right, x + w - text_margin, bottom_text_y, font_size, rl.WHITE,
+    draw_text_ui_style(bottom_right, x + w - text_margin, bottom_text_y, font_size, ivory_sec,
                        align="right_top", y_offset=0.0)
 
 if __name__ == "__main__":

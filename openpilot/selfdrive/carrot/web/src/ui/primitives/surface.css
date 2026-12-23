@@ -1,14 +1,15 @@
 .card {
   background: var(--md-surface-cont);
   border: 1px solid var(--md-stroke-soft);
-  border-radius: var(--r-md);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-1);
   padding: var(--sp-lg);
   margin-bottom: var(--sp-lg);
 }
 
 .value-surface {
-  background: var(--md-surface-cont);
-  border: 1px solid var(--md-stroke-soft);
+  background: var(--cw-bg-inset, #020202);
+  border: 1px solid var(--md-outline-var);
   padding: var(--sp-sm) var(--sp-md);
   border-radius: var(--control-radius);
   font-size: var(--fs-body-sm);

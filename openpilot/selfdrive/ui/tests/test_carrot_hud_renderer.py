@@ -632,7 +632,7 @@ def test_render_keeps_sampling_and_interactions_live(hud_module, monkeypatch, re
   renderer._render(module.rl.Rectangle(0, 0, 1000, 600))
 
   assert calls == [("params", 12.5), ("sample", 6)] + ([] if reuse else [
-    "header",
+    *(["header"] * (module.HMI.SCRIM_STEPS * 2)),
     "plot",
     "date",
     "tpms",

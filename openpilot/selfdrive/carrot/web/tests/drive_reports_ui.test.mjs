@@ -180,13 +180,13 @@ test("grade tone and color mapping distinguish Grade A/S (green), B (yellow), an
   assert.equal(ctx.getGradeTone({ grade: "", score: 70 }), "grade-b");
   assert.equal(ctx.getGradeTone({ grade: "", score: 69 }), "grade-c");
 
-  assert.equal(ctx.getGradeColor("grade-a"), "#22c55e");
-  assert.equal(ctx.getGradeColor("grade-b"), "#facc15");
-  assert.equal(ctx.getGradeColor("grade-c"), "#ef4444");
+  assert.equal(ctx.getGradeColor("grade-a"), "#42c285");
+  assert.equal(ctx.getGradeColor("grade-b"), "#f5c84c");
+  assert.equal(ctx.getGradeColor("grade-c"), "#f0384e");
 
-  assert.equal(ctx.getScoreBarColor(90), "#22c55e");
-  assert.equal(ctx.getScoreBarColor(75), "#facc15");
-  assert.equal(ctx.getScoreBarColor(60), "#ef4444");
+  assert.equal(ctx.getScoreBarColor(90), "#42c285");
+  assert.equal(ctx.getScoreBarColor(75), "#f5c84c");
+  assert.equal(ctx.getScoreBarColor(60), "#f0384e");
 });
 
 test("clicking report card opens 3-tab detail modal while delete button stays isolated", () => {
@@ -272,7 +272,7 @@ test("clicking report card opens 3-tab detail modal while delete button stays is
   assert.equal(byId.get("modalPageTitle").textContent, "1. 자동주행 vs 수동 제어 비율");
   assert.equal(byId.get("modalScoreValue").textContent, "63");
   assert.equal(byId.get("modalScoreGrade").textContent, "Grade C");
-  assert.equal(byId.get("modalScoreGrade").style.color, "#ef4444");
+  assert.equal(byId.get("modalScoreGrade").style.color, "#f0384e");
   assert.match(byId.get("modalBody").textContent, /19분 15초 \(83회\)/);
 
   // Switch to Tab 1 (speed & smoothness) via left-rail tab.

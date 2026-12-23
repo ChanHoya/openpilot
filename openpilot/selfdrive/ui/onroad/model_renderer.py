@@ -4,6 +4,7 @@ import colorsys
 import time
 import numpy as np
 
+from openpilot.selfdrive.ui import hmi_tokens as HMI
 from openpilot.selfdrive.ui.onroad.path_geometry import project_path, sample_path
 from openpilot.selfdrive.ui.onroad.view_3d_scene import View3dScene, C3_SIZES
 from openpilot.selfdrive.ui.onroad.view_vr_scene import ViewVrScene
@@ -552,17 +553,18 @@ class ModelRenderer(Widget):
     self._carrot_dash_offset = 0.0
     self._carrot_last_dash_time = time.monotonic()
 
+    # Calibrated CarrotPilot HMI road palette (Ember / Sage / Amber / Crimson / Ivory)
     self._carrot_colors = [
-      rl.Color(255, 0, 0, 155),
-      rl.Color(255, 153, 0, 155),
-      rl.Color(218, 202, 37, 155),
-      rl.Color(0, 153, 0, 155),
+      rl.Color(*HMI.with_alpha(HMI.CRIMSON_500, 155)),   # 0: danger / decel
+      rl.Color(*HMI.with_alpha(HMI.EMBER_450, 155)),     # 1: ember active
+      rl.Color(*HMI.with_alpha(HMI.AMBER_500, 155)),     # 2: amber caution / hold
+      rl.Color(*HMI.with_alpha(HMI.SAGE_500, 155)),      # 3: sage accel
       rl.Color(0, 0, 255, 155),
       rl.Color(0, 0, 128, 155),
       rl.Color(0x8b, 0, 0xff, 155),
-      rl.Color(218, 111, 37, 155),
-      rl.Color(255, 255, 255, 155),
-      rl.Color(0, 0, 0, 155),
+      rl.Color(*HMI.with_alpha(HMI.EMBER_500, 155)),     # 7: ember base
+      rl.Color(*HMI.with_alpha(HMI.IVORY_50, 155)),      # 8: ivory
+      rl.Color(*HMI.with_alpha(HMI.CHARCOAL_900, 155)),  # 9: charcoal
     ]
 
 
@@ -1039,16 +1041,33 @@ class ModelRenderer(Widget):
 
         view_3d_draw.draw_sleek_sedan_rear(car_cx, car_cy, car_w, car_h, is_night, style='lead', braking=is_braking, alpha=1.0)
       else:
-        rcolor = rl.Color(255, 0, 0, 255) if self._carrot_radar_track_id < 1 else rl.Color(255, 175, 3, 255)
-        radar_stroke = rcolor if self._carrot_radar_track_id >= 0 else rl.Color(0, 0, 255, 255)
+        lead_d = float(self._carrot_radar_dist if self._carrot_radar_dist > 0.0 else (
+          self._carrot_vision_dist if self._carrot_vision_dist > 0.0 else (
+            self._carrot_lead_dist_m if getattr(self, '_carrot_lead_dist_m', 0.0) > 0.0 else 20.0
+          )
+        ))
+        v_rel = float(getattr(self, '_carrot_lead_v_rel', 0.0))
+        ttc = lead_d / max(0.3, -v_rel) if v_rel < -0.3 else math.inf
+        if lead_d < HMI.LEAD_DANGER_DIST or ttc < HMI.LEAD_DANGER_TTC:
+          lead_stroke = rl.Color(*HMI.CRIMSON_500)
+          stroke_w = 6.5
+        elif lead_d < HMI.LEAD_CAUTION_DIST or ttc < HMI.LEAD_CAUTION_TTC:
+          lead_stroke = rl.Color(*HMI.AMBER_500)
+          stroke_w = 5.0
+        elif self._carrot_radar_track_id >= 0:
+          lead_stroke = rl.Color(*HMI.ROAD_LEAD)
+          stroke_w = 4.0
+        else:
+          lead_stroke = rl.Color(*HMI.IVORY_200)
+          stroke_w = 4.0
         self._draw_rect_fill_outline_carrot(
           self._carrot_path_x - self._carrot_path_width_px / 2 - 10,
           self._carrot_path_y - self._carrot_path_width_px * 0.8,
           self._carrot_path_width_px + 20,
           self._carrot_path_width_px * 0.8,
-          rl.Color(0, 0, 0, 20),
-          radar_stroke,
-          3.0,
+          rl.Color(*HMI.with_alpha(HMI.SCRIM, 32)),
+          lead_stroke,
+          stroke_w,
         )
 
     if self._carrot_soft_hold_active or self._carrot_brake_hold_active or self._carrot_carrot_cruise:
@@ -1191,12 +1210,12 @@ class ModelRenderer(Widget):
       alpha = 220
       stroke = 0.0
       if i == 1:
-        color = rl.Color(218, 202, 37, alpha) if left_lane_line >= 20 else rl.Color(255, 255, 255, alpha)
+        color = rl.Color(*HMI.with_alpha(HMI.ROAD_LANE_YELLOW, 225)) if left_lane_line >= 20 else rl.Color(*HMI.with_alpha(HMI.ROAD_LANE, alpha))
         stroke = 1.0 if left_lane_line >= 20 else 0.0
       elif i == 2:
-        color = rl.Color(218, 202, 37, alpha) if right_lane_line >= 20 else rl.Color(255, 255, 255, alpha)
+        color = rl.Color(*HMI.with_alpha(HMI.ROAD_LANE_YELLOW, 225)) if right_lane_line >= 20 else rl.Color(*HMI.with_alpha(HMI.ROAD_LANE, alpha))
       else:
-        color = rl.Color(255, 255, 255, alpha)
+        color = rl.Color(*HMI.with_alpha(HMI.ROAD_LANE, alpha))
 
       for lane_segment_vertices in lane_vertices[i]:
         draw_polygon_solid(lane_segment_vertices, color)
@@ -1218,7 +1237,12 @@ class ModelRenderer(Widget):
         if road_vertices[i].size == 0:
           continue
         temp_f = float(np.clip(road_edge_stds[i] / 2.0, 0.0, 1.0))
-        color = rl.Color(int((1.0 - temp_f) * 255.0), 0, int(temp_f * 255.0), 255)
+        color = rl.Color(
+          int((1.0 - temp_f) * HMI.ROAD_EDGE[0] + temp_f * HMI.CRIMSON_500[0]),
+          int((1.0 - temp_f) * HMI.ROAD_EDGE[1] + temp_f * HMI.CRIMSON_500[1]),
+          int((1.0 - temp_f) * HMI.ROAD_EDGE[2] + temp_f * HMI.CRIMSON_500[2]),
+          235,
+        )
         draw_polygon_solid(road_vertices[i], color)
 
 
@@ -1744,16 +1768,16 @@ class ModelRenderer(Widget):
     show_path_color = self._carrot_show_path_color
     if show_path_color >= 20:
       if self._carrot_long_active:
-        show_path_color = 13
+        show_path_color = 11  # Ember active path
         if lead_one is not None and lead_one.status:
           if abs(accel) < 0.5:
-            show_path_color = 12
+            show_path_color = 11  # Ember steady follow
           elif accel >= 0.5:
-            show_path_color = 11
+            show_path_color = 13  # Sage accelerating
           else:
-            show_path_color = 10
+            show_path_color = 10  # Crimson decelerating
       else:
-        show_path_color = 19
+        show_path_color = 18  # Ivory off path
 
     show_path_mode = self._carrot_show_path_mode
 

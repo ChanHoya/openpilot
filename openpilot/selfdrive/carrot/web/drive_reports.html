@@ -7,19 +7,26 @@
   <style>
     :root {
       color-scheme: dark;
-      --bg: #0b111e;
-      --surface: #131b2e;
-      --surface-alt: #1a243b;
-      --border: #2a3958;
-      --text: #f1f5f9;
-      --muted: #94a3b8;
-      --auto: #22c55e;
-      --steer: #f59e0b;
-      --pedal: #3b82f6;
-      --danger: #ef4444;
-      --grade-a: #22c55e;
-      --grade-b: #facc15;
-      --grade-c: #ef4444;
+      --bg: #080707;
+      --surface: #100f0e;
+      --surface-alt: #1b1a19;
+      --surface-inset: #020202;
+      --border: #282726;
+      --border-strong: #42413f;
+      --text: #f7f5f3;
+      --muted: #9a9895;
+      --text-secondary: #cccac8;
+      --accent: #f5834f;
+      --accent-fg: #ffa77c;
+      --accent-soft: #271408;
+      --on-accent: #1b0d05;
+      --auto: #42c285;
+      --steer: #f5c84c;
+      --pedal: #f0823e;
+      --danger: #f0384e;
+      --grade-a: #42c285;
+      --grade-b: #f5c84c;
+      --grade-c: #f0384e;
     }
 
     * { box-sizing: border-box; }
@@ -28,7 +35,9 @@
       margin: 0;
       background: var(--bg);
       color: var(--text);
-      font: 500 16px/1.5 -apple-system, BlinkMacSystemFont, "Pretendard", "Apple SD Gothic Neo", sans-serif;
+      font: 500 16px/1.5 "Pretendard Variable", "Pretendard", -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+      font-variant-numeric: tabular-nums;
+      word-break: keep-all;
     }
     body.modal-open { overflow: hidden; }
 
@@ -49,7 +58,7 @@
       padding: 18px 22px;
       background: var(--surface);
       border: 1px solid var(--border);
-      border-radius: 14px;
+      border-radius: 12px;
     }
 
     .topbar h1 {
@@ -74,10 +83,11 @@
       container-type: inline-size;
       background: var(--surface);
       border: 1px solid var(--border);
-      border-radius: 14px;
+      border-radius: 12px;
       padding: 20px 22px;
       display: grid;
       gap: 16px;
+      box-shadow: 0 0 1px rgba(0, 0, 0, 0.48), 0 1px 5px rgba(0, 0, 0, 0.24), 0 2px 8px rgba(0, 0, 0, 0.16);
     }
 
     .card-header {
@@ -101,28 +111,28 @@
     .pill {
       display: inline-flex;
       align-items: center;
-      padding: 6px 12px;
-      border-radius: 999px;
-      font-size: 0.85rem;
+      padding: 5px 10px;
+      border-radius: 6px;
+      font-size: 0.82rem;
       font-weight: 700;
-      border: 1px solid #166534;
-      background: #143624;
-      color: #4ade80;
+      border: 1px solid color-mix(in srgb, #7bd7b1 45%, transparent);
+      background: var(--surface);
+      color: #7bd7b1;
     }
-    .pill--grade-a { border-color: #166534; background: #143624; color: #4ade80; }
-    .pill--grade-b { border-color: #a16207; background: #3b2a0d; color: #facc15; }
-    .pill--grade-c { border-color: #991b1b; background: #3b1219; color: #f87171; }
+    .pill--grade-a { border-color: color-mix(in srgb, #7bd7b1 45%, transparent); background: var(--surface); color: #7bd7b1; }
+    .pill--grade-b { border-color: color-mix(in srgb, #f2cf7c 45%, transparent); background: var(--surface); color: #f2cf7c; }
+    .pill--grade-c { border-color: color-mix(in srgb, #f49e97 45%, transparent); background: var(--surface); color: #f49e97; }
 
     .card--clickable {
       cursor: pointer;
-      transition: border-color 0.15s ease, transform 0.15s ease, box-shadow 0.15s ease;
+      transition: border-color 0.12s cubic-bezier(0.2, 0.7, 0.2, 1), box-shadow 0.12s cubic-bezier(0.2, 0.7, 0.2, 1);
     }
     .card--clickable:hover {
-      border-color: #60a5fa;
-      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+      border-color: var(--accent);
+      box-shadow: 0 0 1px rgba(0, 0, 0, 0.56), 0 4px 12px rgba(0, 0, 0, 0.34), 0 8px 20px rgba(0, 0, 0, 0.22);
     }
     .card--clickable:focus-visible {
-      outline: 3px solid #60a5fa;
+      outline: 2px solid var(--accent);
       outline-offset: 2px;
     }
 
@@ -139,8 +149,8 @@
       justify-content: center;
       min-height: 44px;
       padding: 8px 16px;
-      border-radius: 10px;
-      border: 1px solid var(--border);
+      border-radius: 8px;
+      border: 1px solid var(--border-strong);
       background: var(--surface-alt);
       color: var(--text);
       font: inherit;
@@ -148,17 +158,20 @@
       font-size: 0.92rem;
       text-decoration: none;
       cursor: pointer;
+      transition: background 0.12s ease, border-color 0.12s ease;
     }
-    .btn--danger { background: #7f1d1d; border-color: #dc2626; color: #fee2e2; }
-    .btn:disabled { opacity: 0.55; cursor: not-allowed; }
-    button:focus-visible, a:focus-visible { outline: 3px solid #60a5fa; outline-offset: 2px; }
+    .btn:hover { background: #282726; border-color: #73716e; }
+    .btn--danger { background: #9f2c25; border-color: transparent; color: #fdfcfb; }
+    .btn--danger:hover { background: #81241f; }
+    .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
     .status-banner {
       padding: 12px 14px;
-      border-radius: 10px;
-      border: 1px solid #166534;
-      background: #122d1f;
-      color: #86efac;
+      border-radius: 8px;
+      border: 1px solid color-mix(in srgb, #7bd7b1 45%, transparent);
+      background: var(--surface);
+      color: #7bd7b1;
       font-size: 0.92rem;
     }
     .status-banner[hidden] { display: none; }
@@ -178,9 +191,9 @@
     }
 
     .ratio-bar {
-      height: 14px;
-      border-radius: 999px;
-      background: #0d1424;
+      height: 12px;
+      border-radius: 6px;
+      background: var(--surface-inset);
       overflow: hidden;
       display: flex;
     }
@@ -207,7 +220,7 @@
     }
     .metric-box {
       padding: 12px 14px;
-      border-radius: 10px;
+      border-radius: 8px;
       background: var(--surface-alt);
       border: 1px solid var(--border);
       border-left-width: 4px;
@@ -241,7 +254,7 @@
       align-items: center;
       gap: 10px;
       padding-top: 8px;
-      border-top: 1px solid rgba(42, 57, 88, 0.7);
+      border-top: 1px solid var(--border);
     }
     .card-footer-actions {
       display: inline-flex;
@@ -251,7 +264,7 @@
     }
     .card-click-hint {
       font-size: 0.82rem;
-      color: #60a5fa;
+      color: var(--accent-fg);
       font-weight: 600;
     }
 
@@ -259,13 +272,12 @@
       .metrics-grid { grid-template-columns: 1fr; }
     }
 
-    /* 3-tab detailed report modal */
+    /* Detailed report modal */
     .report-modal-backdrop {
       position: fixed;
       inset: 0;
       z-index: 1000;
-      background: rgba(7, 11, 20, 0.84);
-      backdrop-filter: blur(4px);
+      background: rgba(6, 9, 7, 0.72);
       display: flex;
       align-items: flex-start;
       justify-content: center;
@@ -279,17 +291,17 @@
       height: min(calc(100dvh - 40px), 680px);
       max-height: calc(100vh - 40px);
       max-height: calc(100dvh - 40px);
-      background: #111827;
-      border: 1px solid #33476b;
-      border-radius: 18px;
-      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65);
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 16px;
+      box-shadow: 0 0 1px rgba(0, 0, 0, 0.64), 0 8px 24px rgba(0, 0, 0, 0.44), 0 16px 36px rgba(0, 0, 0, 0.32);
       display: grid;
       grid-template-columns: 280px 1fr;
       overflow: hidden;
     }
 
     .report-modal-rail {
-      background: #0d1320;
+      background: var(--bg);
       border-right: 1px solid var(--border);
       padding: 20px 16px;
       display: flex;
@@ -338,7 +350,7 @@
     }
     .modal-score-ring-track {
       fill: none;
-      stroke: #1f2b44;
+      stroke: #282726;
       stroke-width: 9;
     }
     .modal-score-ring-fill {
@@ -366,13 +378,13 @@
     .modal-tabs {
       display: flex;
       flex-direction: column;
-      gap: 10px;
+      gap: 8px;
     }
     .modal-tab {
       width: 100%;
       text-align: left;
       padding: 12px 14px;
-      border-radius: 12px;
+      border-radius: 8px;
       border: 1px solid var(--border);
       background: var(--surface-alt);
       color: var(--text);
@@ -380,13 +392,13 @@
       cursor: pointer;
       display: grid;
       gap: 4px;
-      transition: background 0.15s ease, border-color 0.15s ease;
+      transition: background 0.12s ease, border-color 0.12s ease;
     }
-    .modal-tab:hover { border-color: #60a5fa; }
+    .modal-tab:hover { border-color: var(--border-strong); background: #282726; }
     .modal-tab.is-active {
-      background: #2563eb;
-      border-color: #60a5fa;
-      color: #ffffff;
+      background: var(--accent-soft);
+      border-color: var(--accent);
+      color: var(--accent-fg);
     }
     .modal-tab-top {
       display: flex;
@@ -399,15 +411,15 @@
     .modal-tab-badge {
       font-size: 0.74rem;
       font-weight: 600;
-      color: #64748b;
+      color: var(--muted);
       flex-shrink: 0;
     }
-    .modal-tab.is-active .modal-tab-badge { color: #dbeafe; }
+    .modal-tab.is-active .modal-tab-badge { color: var(--text-secondary); }
     .modal-tab-sub {
       font-size: 0.76rem;
       color: var(--muted);
     }
-    .modal-tab.is-active .modal-tab-sub { color: #dbeafe; }
+    .modal-tab.is-active .modal-tab-sub { color: var(--text-secondary); }
 
     .report-modal-stage {
       display: flex;
@@ -441,15 +453,16 @@
       min-width: 40px;
       min-height: 40px;
       padding: 6px 12px;
-      border-radius: 10px;
-      border: 1px solid var(--border);
-      background: #263452;
+      border-radius: 8px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface-alt);
       color: var(--text);
       font: inherit;
       font-weight: 800;
       cursor: pointer;
       flex-shrink: 0;
     }
+    .modal-close-btn:hover { background: #282726; }
 
     .modal-body {
       flex: 1 1 0;
@@ -571,14 +584,14 @@
       font-weight: 800;
     }
     .modal-progress-track {
-      height: 14px;
-      border-radius: 999px;
-      background: #0d1320;
+      height: 12px;
+      border-radius: 6px;
+      background: var(--surface-inset);
       overflow: hidden;
     }
     .modal-progress-fill {
       height: 100%;
-      border-radius: 999px;
+      border-radius: 6px;
     }
 
     .modal-hb-layout {
@@ -612,8 +625,9 @@
       gap: 8px;
     }
     .modal-event-row {
-      background: #0d1320;
-      border-radius: 10px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
       padding: 10px 12px;
       display: flex;
       align-items: center;
@@ -840,16 +854,16 @@
     }
 
     function getGradeColor(tone) {
-      if (tone === "grade-a") return "#22c55e";
-      if (tone === "grade-b") return "#facc15";
-      return "#ef4444";
+      if (tone === "grade-a") return "#42c285";
+      if (tone === "grade-b") return "#f5c84c";
+      return "#f0384e";
     }
 
     function getScoreBarColor(score) {
       const n = Number(score ?? 0);
-      if (n >= 82) return "#22c55e";
-      if (n >= 70) return "#facc15";
-      return "#ef4444";
+      if (n >= 82) return "#42c285";
+      if (n >= 70) return "#f5c84c";
+      return "#f0384e";
     }
 
     function formatDurationKo(seconds) {

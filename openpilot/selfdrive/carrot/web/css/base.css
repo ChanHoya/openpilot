@@ -12,6 +12,8 @@ body {
   background: var(--md-surface);
   color: var(--md-on-surface);
   line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+  word-break: keep-all;
   -webkit-tap-highlight-color: transparent;
   overflow-x: hidden;
 }
@@ -78,8 +80,8 @@ body:has(.page-transitioning) {
   * {
     scrollbar-width: thin;
     scrollbar-color:
-      color-mix(in srgb, var(--md-outline-var) 58%, var(--md-surface-cont-hh))
-      color-mix(in srgb, var(--md-surface-cont) 82%, #000);
+      var(--cw-border-default, #42413f)
+      var(--cw-bg-inset, #020202);
   }
 
   *::-webkit-scrollbar {
@@ -88,19 +90,19 @@ body:has(.page-transitioning) {
   }
 
   *::-webkit-scrollbar-track {
-    background: color-mix(in srgb, var(--md-surface-cont) 82%, #000);
-    border-radius: 999px;
+    background: var(--cw-bg-inset, #020202);
+    border-radius: 6px;
   }
 
   *::-webkit-scrollbar-thumb {
     min-height: 34px;
-    border: 2px solid color-mix(in srgb, var(--md-surface-cont) 82%, #000);
-    border-radius: 999px;
-    background: color-mix(in srgb, var(--md-outline-var) 58%, var(--md-surface-cont-hh));
+    border: 2px solid var(--cw-bg-inset, #020202);
+    border-radius: 6px;
+    background: var(--cw-border-default, #42413f);
   }
 
   *::-webkit-scrollbar-thumb:hover {
-    background: color-mix(in srgb, var(--md-primary) 45%, var(--md-outline-var));
+    background: color-mix(in srgb, var(--md-primary) 50%, var(--cw-border-strong, #73716e));
   }
 
   *::-webkit-scrollbar-corner {
@@ -108,7 +110,7 @@ body:has(.page-transitioning) {
   }
 }
 
-/* ── Bottom Navigation Bar (Material 3) ───────────────────── */
+/* ── Bottom Navigation Bar (Warm Graphite & Ember v1) ────── */
 .topbar {
   display: flex;
   position: fixed;
@@ -119,7 +121,7 @@ body:has(.page-transitioning) {
   height: calc(var(--nav-bar-height) + env(safe-area-inset-bottom, 0px));
   min-height: calc(var(--nav-bar-height) + env(safe-area-inset-bottom, 0px));
   max-height: calc(var(--nav-bar-height) + env(safe-area-inset-bottom, 0px));
-  background: color-mix(in srgb, var(--md-surface-cont) 94%, #000);
+  background: var(--md-surface-cont);
   border-top: 1px solid var(--md-stroke-soft);
   padding: 0;
   padding-bottom: env(safe-area-inset-bottom, 0px);
@@ -214,16 +216,16 @@ body:has(.page-transitioning) {
 .topbar .nav-btn.active {
   color: var(--md-primary);
   font-weight: 700;
-  background: var(--md-primary-state-soft);
+  background: var(--md-primary-state);
 }
 
 .topbar .nav-btn.recording,
 .topbar .nav-btn.recording.active {
-  color: #ff8f84;
+  color: #f49e97;
 }
 
 .topbar .nav-btn.recording.active {
-  background: color-mix(in srgb, #ff6b6b 18%, transparent);
+  background: color-mix(in srgb, #9f2c25 28%, transparent);
 }
 
 .topbar .nav-btn.is-working::after {

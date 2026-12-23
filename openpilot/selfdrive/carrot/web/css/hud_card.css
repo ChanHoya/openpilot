@@ -7,7 +7,7 @@
 
 .hudWrap {
   --hud-aspect: 1.24;
-  --hud-radius: 20px;
+  --hud-radius: 12px;
   --hud-padding: 12px;
   --hud-section-gap: 10px;
   --hud-metric-gap: 8px;
@@ -21,18 +21,18 @@
   --hud-metric-value-scale: 1.78;
   --hud-bottom-segment-scale: 1.30;
   --hud-max-width: 428px;
-  --hud-panel-top: rgba(13, 56, 38, 1);
-  --hud-panel-mid: rgba(18, 65, 44, 1);
-  --hud-panel-bottom: rgba(8, 31, 21, 1);
-  --hud-panel-soft: rgba(17, 74, 49, 0.85);
-  --hud-panel-border: rgba(255, 255, 255, 0.18);
-  --hud-divider: rgba(255, 255, 255, 0.10);
-  --hud-bar-bg: rgba(255, 255, 255, 0.08);
-  --hud-shadow: 0 12px 20px rgba(0, 0, 0, 0.54);
-  --hud-text-shadow-strong: 0 1.4px 3.6px rgba(0,0,0,0.94), 0 0 1.2px rgba(0,0,0,0.62);
-  --hud-green: #34c96e;
-  --hud-amber: #ffc94a;
-  --hud-red: #ff5c5c;
+  --hud-panel-top: #151413;
+  --hud-panel-mid: #100f0e;
+  --hud-panel-bottom: #080707;
+  --hud-panel-soft: rgba(27, 26, 25, 0.88);
+  --hud-panel-border: rgba(247, 245, 243, 0.14);
+  --hud-divider: rgba(247, 245, 243, 0.08);
+  --hud-bar-bg: rgba(247, 245, 243, 0.08);
+  --hud-shadow: 0 8px 24px rgba(0, 0, 0, 0.44);
+  --hud-text-shadow-strong: 0 1.4px 3.6px rgba(5,5,4,0.94), 0 0 1.2px rgba(5,5,4,0.62);
+  --hud-green: #42c285;
+  --hud-amber: #f5c84c;
+  --hud-red: #f0384e;
   --hud-support-col-max: 44%;
   width: min(100%, var(--hud-card-width, var(--hud-max-width)));
   max-width: 100%;
@@ -47,12 +47,11 @@
   padding: var(--hud-padding);
   border-radius: var(--hud-radius);
   border: 1px solid var(--hud-panel-border);
-  background:
-    linear-gradient(180deg, rgba(255,255,255,0.06), rgba(255,255,255,0.01) 38%, transparent 72%),
-    linear-gradient(145deg, var(--hud-panel-top), var(--hud-panel-mid) 58%, var(--hud-panel-bottom));
+  background: var(--hud-panel-mid);
   box-shadow: var(--hud-shadow);
   isolation: isolate;
-  color: #fff;
+  color: #f7f5f3;
+  font-variant-numeric: tabular-nums;
   transition: border-color 0.14s ease;
 }
 
@@ -91,11 +90,9 @@
 .hudWrap[data-surface="driveOverlay"] {
   width: var(--hud-card-width, var(--hud-max-width));
   max-width: none;
-  background:
-    linear-gradient(180deg, rgba(255,255,255,0.028), rgba(255,255,255,0.006) 38%, transparent 72%),
-    linear-gradient(145deg, rgba(17,68,46,0.68), rgba(10,40,27,0.60));
+  background: rgba(8, 7, 7, 0.78);
   box-shadow: none;
-  border-color: rgba(255,255,255,0.08);
+  border-color: #42413f;
   transform: none;
   transform-origin: bottom left;
 }
@@ -144,13 +141,7 @@
 }
 
 .hudWrap::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  background:
-    radial-gradient(circle at 16% 12%, rgba(255,255,255,0.05), transparent 28%),
-    linear-gradient(180deg, rgba(255,255,255,0.04), transparent 22%);
-  pointer-events: none;
+  content: none;
 }
 
 .hudWrap > * {

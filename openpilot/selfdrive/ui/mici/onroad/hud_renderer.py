@@ -13,6 +13,7 @@ from openpilot.selfdrive.carrot.deceleration_source import (
 )
 # from openpilot.selfdrive.ui.mici.onroad.torque_bar import TorqueBar # 아이콘에 토크 적용: 토크바 미사용
 from openpilot.selfdrive.ui.mici.onroad import blend_colors
+from openpilot.selfdrive.ui import hmi_tokens as HMI
 from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus
 from openpilot.system.hardware.usbgpu import usbgpu_badge_state
 from openpilot.system.ui.lib.application import gui_app, FontWeight
@@ -109,8 +110,8 @@ class FontSizes:
 
 @dataclass(frozen=True)
 class Colors:
-  WHITE = rl.WHITE
-  WHITE_TRANSLUCENT = rl.Color(255, 255, 255, 200)
+  WHITE = rl.Color(*HMI.IVORY_50)
+  WHITE_TRANSLUCENT = rl.Color(*HMI.with_alpha(HMI.IVORY_200, 220))
 
 
 FONT_SIZES = FontSizes()
@@ -370,15 +371,15 @@ class HudRenderer(Widget):
       text_size.y + pad_y * 2,
     )
     color = {
-      "active": rl.Color(0, 255, 0, 230),
-      "loading": rl.Color(255, 255, 0, 230),
-      "error": rl.Color(255, 0, 0, 230),
-      "compile_pending": rl.Color(255, 165, 0, 230),
-      "not_compiled": rl.Color(255, 165, 0, 230),
-      "ready": rl.Color(255, 255, 255, 210),
+      "active": rl.Color(*HMI.SAGE_500),
+      "loading": rl.Color(*HMI.AMBER_500),
+      "error": rl.Color(*HMI.CRIMSON_500),
+      "compile_pending": rl.Color(*HMI.EMBER_500),
+      "not_compiled": rl.Color(*HMI.EMBER_500),
+      "ready": rl.Color(*HMI.IVORY_50),
     }[state]
-    rl.draw_rectangle_rounded(badge, 0.35, 8, rl.Color(0, 0, 0, 150))
-    rl.draw_rectangle_rounded_lines_ex(badge, 0.35, 8, 2, color)
+    rl.draw_rectangle_rounded(badge, 0.25, 8, rl.Color(*HMI.with_alpha(HMI.CHARCOAL_900, 215)))
+    rl.draw_rectangle_rounded_lines_ex(badge, 0.25, 8, 2, color)
     rl.draw_text_ex(
       font,
       text,
@@ -438,10 +439,11 @@ class HudRenderer(Widget):
       x,
       y,
       font_size,
-      rl.Color(0, 255, 0, 230),
+      rl.Color(*HMI.EMBER_500),
       font=self._font_display,
       border_width=border_width,
       shadow_offset=shadow_offset,
+      border_color=rl.Color(*HMI.SCRIM),
       align="center",
       y_offset=0.0,
     )
@@ -484,13 +486,13 @@ class HudRenderer(Widget):
     origin = (scaled_width / 2, scaled_height / 2)
 
     if ui_state.lat_active:
-      # 토크 정도에 따라 녹색 -> 주황색 블렌딩
-      green_color = rl.Color(0, 255, 0, int(self._wheel_alpha_filter.x))
-      orange_color = rl.Color(255, 115, 0, int(self._wheel_alpha_filter.x))
+      # 토크 정도에 따라 세이지 -> 엠버 블렌딩
+      green_color = rl.Color(*HMI.with_alpha(HMI.SAGE_500, int(self._wheel_alpha_filter.x)))
+      orange_color = rl.Color(*HMI.with_alpha(HMI.EMBER_500, int(self._wheel_alpha_filter.x)))
       blend_factor = float(np.clip((torque_val - 0.75) * 4.0, 0.0, 1.0))
       wheel_color = blend_colors(green_color, orange_color, blend_factor)
     else:
-      wheel_color = rl.Color(230, 230, 230, int(self._wheel_alpha_filter.x))
+      wheel_color = rl.Color(*HMI.with_alpha(HMI.IVORY_200, int(self._wheel_alpha_filter.x)))
 
     rl.draw_texture_pro(wheel_txt, src_rect, dest_rect, origin, rotation, wheel_color)
     # 당근맨은 틴팅 없이 덧대서 그리기
@@ -822,12 +824,16 @@ class HudRenderer(Widget):
 
     cur_y = int(panel_y + panel_h * 0.48 - cur_size.y * 0.5) - 2
 
-    draw_text_ui_style(cur_text, cur_x, cur_y, cur_font, rl.WHITE, font=self._font_display, border_width=2.0, shadow_offset=3.0, align="left_top", y_offset=0.0)
+    draw_text_ui_style(
+      cur_text, cur_x, cur_y, cur_font, rl.Color(*HMI.IVORY_50),
+      font=self._font_display, border_width=2.0, shadow_offset=3.0,
+      border_color=rl.Color(*HMI.SCRIM), align="left_top", y_offset=0.0,
+    )
 
     mode_text, mode_color = self._get_driving_mode_text_and_color()
     if self._debug_speed_panel:
       mode_text = "safe"
-      mode_color = rl.Color(0, 255, 0, 230)
+      mode_color = rl.Color(*HMI.AMBER_500)
 
     if mode_text:
       mode_font = 25
@@ -836,7 +842,7 @@ class HudRenderer(Widget):
       mode_x = panel_x + 5
       mode_y = int(panel_y + panel_h * 0.05 - mode_size.y * 0.5 - 15)
 
-      draw_text_ui_style(mode_text, mode_x, mode_y, mode_font, mode_color, font=self._font_display, border_width=1.0, shadow_offset=3.0, align="left_top", y_offset=0.0)
+      draw_text_ui_style(mode_text, mode_x, mode_y, mode_font, mode_color, font=self._font_display, border_width=1.0, shadow_offset=3.0, border_color=rl.Color(*HMI.SCRIM), align="left_top", y_offset=0.0)
 
     # ----- set speed (center, smaller) -----
     show_set = self._engaged and self.is_cruise_set
@@ -846,10 +852,10 @@ class HudRenderer(Widget):
         if not ui_state.is_metric:
           set_speed *= KM_TO_MILE
         set_text = str(int(round(set_speed)))
+        set_color = rl.Color(*HMI.OVERRIDE) if ui_state.status == UIStatus.OVERRIDE else rl.Color(*HMI.EMBER_500)
       else:
         set_text = "--"
-
-      set_color = rl.Color(0, 255, 0, 230)
+        set_color = rl.Color(*HMI.IVORY_500)
 
       if self._debug_speed_panel:
         set_text = str(123)
@@ -858,12 +864,12 @@ class HudRenderer(Widget):
       set_size = measure_text_cached(self._font_display, set_text, set_font)
       set_x = int(panel_x + panel_w * 0.76 - set_size.x * 0.5)
       set_y = int(panel_y + panel_h * 0.33 - set_size.y * 0.5)
-      draw_text_ui_style(set_text, set_x, set_y, set_font, set_color, font=self._font_display, border_width=1.0, shadow_offset=3.0, align="left_top", y_offset=0.0)
+      draw_text_ui_style(set_text, set_x, set_y, set_font, set_color, font=self._font_display, border_width=1.0, shadow_offset=3.0, border_color=rl.Color(*HMI.SCRIM), align="left_top", y_offset=0.0)
       # Curve-family values (vNAVI curve/ramp, vision vturn) always occupy the right-hand curve slot so the number does
       # not hop between the override slot and the preview slot as the deciding source changes.
       ov_is_curve = ov.active and ov.label in ("curve", "ramp", "vturn")
       set_text = set_label_text = ""
-      set_color = rl.Color(0, 255, 0, 230)
+      set_color = rl.Color(*HMI.SAGE_500)
       if ov.active:
         set_speed = ov.speed_kph
         if not ui_state.is_metric:
@@ -872,19 +878,19 @@ class HudRenderer(Widget):
         set_label_text = ov.label
 
         if ov.speed_color_mode == 1:      # eco
-          set_color = rl.Color(0, 255, 0, 230)
+          set_color = rl.Color(*HMI.SAGE_500)
         elif ov.speed_color_mode == 2:    # apply
-          set_color = rl.Color(255, 165, 0, 230)
+          set_color = rl.Color(*HMI.AMBER_500)
         elif ov.speed_color_mode == 3:    # vehicle navigation CAN
           set_color = rl.Color(199, 125, 255, 230)
         elif ov.speed_color_mode == 4:    # external navigation
-          set_color = rl.Color(244, 172, 54, 230)
+          set_color = rl.Color(*HMI.EMBER_450)
         else:
-          set_color = rl.Color(0, 255, 0, 230)   # your sample is green
+          set_color = rl.Color(*HMI.SAGE_500)
 
         if self._debug_speed_panel:
           set_text = str(111)
-          set_color = rl.Color(255, 165, 0, 230)
+          set_color = rl.Color(*HMI.EMBER_500)
           set_label_text = "vturn"
 
       if ov.active and not ov_is_curve:

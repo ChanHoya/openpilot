@@ -6,6 +6,7 @@ import random
 import string
 from dataclasses import dataclass
 from openpilot.cereal import messaging, log, car
+from openpilot.selfdrive.ui import hmi_tokens as HMI
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.common.filter_simple import BounceFilter, FirstOrderFilter
 from openpilot.system.hardware import TICI
@@ -24,11 +25,11 @@ ALERT_FONT_BIG = 88 - 40
 SELFDRIVE_STATE_TIMEOUT = 5  # Seconds
 SELFDRIVE_UNRESPONSIVE_TIMEOUT = 10  # Seconds
 
-# Constants
+# Canonical CarrotPilot HMI alert colors (C4)
 ALERT_COLORS = {
-  AlertStatus.normal: rl.Color(0, 0, 0, 255),
-  AlertStatus.userPrompt: rl.Color(255, 115, 0, 255),
-  AlertStatus.critical: rl.Color(255, 0, 21, 255),
+  AlertStatus.normal: rl.Color(*HMI.CHARCOAL_900),
+  AlertStatus.userPrompt: rl.Color(*HMI.EMBER_500),
+  AlertStatus.critical: rl.Color(*HMI.CRIMSON_500),
 }
 
 TURN_SIGNAL_BLINK_PERIOD = 1 / (80 / 60)  # Mazda heartbeat turn signal BPM

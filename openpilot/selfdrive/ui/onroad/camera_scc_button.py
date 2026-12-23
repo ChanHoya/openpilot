@@ -4,6 +4,7 @@ import time
 import pyray as rl
 from openpilot.common.basedir import BASEDIR
 from openpilot.common.params import Params
+from openpilot.selfdrive.ui import hmi_tokens as HMI
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.ui.lib.application import gui_app, FontWeight
 from openpilot.system.ui.lib.text_measure import measure_text_cached
@@ -19,10 +20,10 @@ SCC_MODE_NAMES = {
 }
 
 SCC_MODE_COLORS = {
-  0: rl.Color(160, 160, 160, 240),   # Grey (Stock)
-  1: rl.Color(0, 215, 80, 255),      # Green (Openpilot Long)
-  2: rl.Color(255, 175, 20, 240),    # Orange (Sync)
-  3: rl.Color(199, 125, 255, 240),   # Purple/Lavender (Link)
+  0: rl.Color(*HMI.IVORY_500),   # Dim Ivory (Stock)
+  1: rl.Color(*HMI.EMBER_500),   # Ember (Openpilot Long)
+  2: rl.Color(*HMI.AMBER_500),   # Amber (Sync)
+  3: rl.Color(*HMI.SAGE_500),    # Sage (Link)
 }
 
 OPTIONS_LIST = [
@@ -186,18 +187,18 @@ class CameraSCCButton(Widget):
 
     if self._pending_scc_mode is not None:
       pending_name = SCC_MODE_NAMES.get(self._pending_scc_mode, f"{self._pending_scc_mode}")
-      accent_color = rl.Color(255, 190, 20, 255)  # Amber warning color
+      accent_color = rl.Color(*HMI.AMBER_500)
       top_text = "정지시 재부팅"
       main_text = f"대기:{pending_name}"
     else:
-      accent_color = SCC_MODE_COLORS.get(mode, rl.Color(160, 160, 160, 240))
+      accent_color = SCC_MODE_COLORS.get(mode, rl.Color(*HMI.IVORY_500))
       top_text = "CAMERA SCC"
       main_text = mode_name
 
     # Background box
-    bg_color = rl.Color(45, 45, 45, 220) if self.is_pressed else rl.Color(0, 0, 0, 170)
-    rl.draw_rectangle_rounded(self._rect, 0.28, 8, bg_color)
-    rl.draw_rectangle_rounded_lines_ex(self._rect, 0.28, 8, 2.5, accent_color)
+    bg_color = rl.Color(*HMI.with_alpha(HMI.SURFACE_RAISED, 242)) if self.is_pressed else rl.Color(*HMI.with_alpha(HMI.CHARCOAL_900, 225))
+    rl.draw_rectangle_rounded(self._rect, 0.22, 8, bg_color)
+    rl.draw_rectangle_rounded_lines_ex(self._rect, 0.22, 8, 2.0, accent_color)
 
     # Top Header Label
     top_font_size = 26 if len(top_text) > 10 else 28
@@ -210,7 +211,7 @@ class CameraSCCButton(Widget):
       rl.Vector2(top_x, top_y),
       top_font_size,
       0,
-      rl.Color(220, 220, 220, 230) if self._pending_scc_mode is None else accent_color,
+      rl.Color(*HMI.IVORY_200) if self._pending_scc_mode is None else accent_color,
     )
 
     # Main Mode Label: e.g. "오파(1)", "순정(0)", "대기:오파(1)"

@@ -1,81 +1,173 @@
-/* Material roles, interaction states, focus and elevation. */
+/* Warm Graphite & Ember v1 semantic roles, interaction states, focus and elevation. */
 :root {
-  --md-surface: #090c10;
-  --md-surface-cont: #11161d;
-  --md-surface-cont-l: #151b24;
-  --md-surface-cont-h: #1b222c;
-  --md-surface-cont-hh: #262f3b;
-  --md-surface-bright: #5e6879;
+  --cw-bg-canvas: #080707;
+  --cw-bg-surface: #100f0e;
+  --cw-bg-raised: #1b1a19;
+  --cw-bg-hover: #282726;
+  --cw-bg-active: #42413f;
+  --cw-bg-inset: #020202;
+  --cw-bg-scrim: rgba(6, 9, 7, 0.66);
 
-  --md-on-surface: #ffffff;
-  --md-on-surface-var: #eef2f8;
-  --md-outline: #cbd2de;
-  --md-outline-var: #7c8594;
-  --md-stroke-soft: #788191;
-  --md-stroke-strong: #aeb7c8;
+  --cw-fg-default: #f7f5f3;
+  --cw-fg-muted: #cccac8;
+  --cw-fg-subtle: #9a9895;
+  --cw-fg-on-accent: #1b0d05;
+  --cw-fg-on-danger: #fdfcfb;
+  --cw-fg-inverse: #080707;
 
-  --md-primary: #ffb06d;
-  --md-on-primary: #3a1800;
-  --md-action-filled: #9f5a2c;
-  --md-on-action-filled: #fff3ea;
-  --md-primary-state-soft: color-mix(in srgb, var(--md-primary) 14%, transparent);
-  --md-primary-state: color-mix(in srgb, var(--md-primary) 18%, var(--md-surface-cont-h));
-  --md-primary-state-strong: color-mix(in srgb, var(--md-primary) 22%, var(--md-surface-cont-hh));
+  --cw-border-subtle: #282726;
+  --cw-border-default: #42413f;
+  --cw-border-strong: #73716e;
 
-  --md-error: #ff9d94;
-  --md-on-error: #690005;
-  --md-error-cont: #93000a;
-  --md-on-error-cont: #ffdad6;
-  --md-danger: #ff8a80;
-  --md-danger-strong: #ff6b6b;
-  --md-danger-cont: color-mix(in srgb, var(--md-danger) 16%, var(--md-surface-cont-h));
+  --cw-accent-bg-default: #f5834f;
+  --cw-accent-bg-hover: #ffa77c;
+  --cw-accent-bg-active: #e1652c;
+  --cw-accent-fg-default: #ffa77c;
+  --cw-accent-soft-bg: #271408;
+  --cw-accent-soft-fg: #ffa77c;
 
-  --md-success: #8fdc9b;
-  --md-success-strong: #4fd18b;
-  --md-success-cont: color-mix(in srgb, var(--md-success) 16%, var(--md-surface-cont-h));
-  --md-on-success-cont: color-mix(in srgb, var(--md-success) 78%, var(--md-on-surface));
-  --md-warning: #ffc94a;
-  --md-warning-strong: #ffb000;
-  --md-warning-cont: color-mix(in srgb, var(--md-warning) 18%, var(--md-surface-cont-h));
-  --md-on-warning-cont: color-mix(in srgb, var(--md-warning) 78%, var(--md-on-surface));
-  --md-info: #7dd3fc;
-  --md-info-strong: #38bdf8;
-  --md-info-cont: color-mix(in srgb, var(--md-info) 16%, var(--md-surface-cont-h));
-  --md-on-info-cont: color-mix(in srgb, var(--md-info) 82%, var(--md-on-surface));
+  --cw-danger-bg-default: #9f2c25;
+  --cw-danger-bg-hover: #81241f;
+  --cw-danger-bg-active: #651d1a;
 
-  --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.18), 0 4px 10px rgba(0, 0, 0, 0.16);
-  --shadow-2: 0 8px 24px rgba(0, 0, 0, 0.26);
-  --shadow-3: 0 12px 28px rgba(0, 0, 0, 0.30);
-  --shadow-4: 0 18px 40px rgba(0, 0, 0, 0.34);
-  --shadow-5: 0 20px 60px rgba(0, 0, 0, 0.44);
+  --cw-status-success-fg: #7bd7b1;
+  --cw-status-warning-fg: #f2cf7c;
+  --cw-status-danger-fg: #f49e97;
+
+  /* Compatibility aliases mapped to Warm Graphite & Ember v1 */
+  --md-surface: var(--cw-bg-canvas);
+  --md-surface-cont: var(--cw-bg-surface);
+  --md-surface-cont-l: #151413;
+  --md-surface-cont-h: var(--cw-bg-raised);
+  --md-surface-cont-hh: var(--cw-bg-hover);
+  --md-surface-bright: #5c5a58;
+
+  --md-on-surface: var(--cw-fg-default);
+  --md-on-surface-var: var(--cw-fg-muted);
+  --md-outline: #b6b4b1;
+  --md-outline-var: var(--cw-border-default);
+  --md-stroke-soft: var(--cw-border-subtle);
+  --md-stroke-strong: var(--cw-border-strong);
+
+  --md-primary: var(--cw-accent-fg-default);
+  --md-on-primary: var(--cw-fg-on-accent);
+  --md-action-filled: var(--cw-accent-bg-default);
+  --md-on-action-filled: var(--cw-fg-on-accent);
+  --md-primary-state-soft: color-mix(in srgb, #f5834f 14%, transparent);
+  --md-primary-state: var(--cw-accent-soft-bg);
+  --md-primary-state-strong: color-mix(in srgb, #f5834f 24%, var(--cw-bg-raised));
+
+  --md-error: var(--cw-status-danger-fg);
+  --md-on-error: var(--cw-fg-on-danger);
+  --md-error-cont: var(--cw-danger-bg-default);
+  --md-on-error-cont: var(--cw-fg-on-danger);
+  --md-danger: var(--cw-status-danger-fg);
+  --md-danger-strong: #f0384e;
+  --md-danger-cont: color-mix(in srgb, var(--cw-status-danger-fg) 14%, var(--cw-bg-surface));
+
+  --md-success: var(--cw-status-success-fg);
+  --md-success-strong: #42c285;
+  --md-success-cont: color-mix(in srgb, var(--cw-status-success-fg) 14%, var(--cw-bg-surface));
+  --md-on-success-cont: var(--cw-status-success-fg);
+  --md-warning: var(--cw-status-warning-fg);
+  --md-warning-strong: #f5c84c;
+  --md-warning-cont: color-mix(in srgb, var(--cw-status-warning-fg) 14%, var(--cw-bg-surface));
+  --md-on-warning-cont: var(--cw-status-warning-fg);
+  --md-info: #b8c2cc;
+  --md-info-strong: #94a3b8;
+  --md-info-cont: color-mix(in srgb, #b8c2cc 14%, var(--cw-bg-surface));
+  --md-on-info-cont: #eef2f5;
+
+  /* 3-tier elevation shadows: raised -> floating -> overlay */
+  --shadow-1: 0 0 1px rgba(0, 0, 0, 0.48), 0 1px 5px rgba(0, 0, 0, 0.24), 0 2px 8px rgba(0, 0, 0, 0.16);
+  --shadow-2: 0 0 1px rgba(0, 0, 0, 0.56), 0 4px 12px rgba(0, 0, 0, 0.34), 0 8px 20px rgba(0, 0, 0, 0.22);
+  --shadow-3: 0 0 1px rgba(0, 0, 0, 0.56), 0 4px 12px rgba(0, 0, 0, 0.34), 0 8px 20px rgba(0, 0, 0, 0.22);
+  --shadow-4: 0 0 1px rgba(0, 0, 0, 0.64), 0 8px 24px rgba(0, 0, 0, 0.44), 0 16px 36px rgba(0, 0, 0, 0.32);
+  --shadow-5: 0 0 1px rgba(0, 0, 0, 0.64), 0 8px 24px rgba(0, 0, 0, 0.44), 0 16px 36px rgba(0, 0, 0, 0.32);
 
   --state-hover: 0.08;
-  --state-focus: 0.12;
-  --state-pressed: 0.12;
+  --state-focus: 0.10;
+  --state-pressed: 0.10;
   --state-dragged: 0.16;
-  --state-disabled-opacity: 0.46;
+  --state-disabled-opacity: 0.45;
   --state-hover-pct: 8%;
-  --state-focus-pct: 12%;
-  --state-pressed-pct: 12%;
+  --state-focus-pct: 10%;
+  --state-pressed-pct: 10%;
 
   --focus-ring-width: 2px;
   --focus-ring-offset: 2px;
-  --focus-ring-color: color-mix(in srgb, var(--md-primary) 80%, transparent);
+  --focus-ring-color: #f5834f;
+}
+
+[data-theme="light"] {
+  --cw-bg-canvas: #f7f5f3;
+  --cw-bg-surface: #fdfcfb;
+  --cw-bg-raised: #fdfcfb;
+  --cw-bg-hover: #eeedea;
+  --cw-bg-active: #dfdedb;
+  --cw-bg-inset: #eeedea;
+  --cw-bg-scrim: rgba(6, 9, 7, 0.44);
+
+  --cw-fg-default: #080707;
+  --cw-fg-muted: #51504d;
+  --cw-fg-subtle: #5c5a58;
+  --cw-fg-on-accent: #fdfcfb;
+  --cw-fg-on-danger: #fdfcfb;
+  --cw-fg-inverse: #f7f5f3;
+
+  --cw-border-subtle: #dfdedb;
+  --cw-border-default: #cccac8;
+  --cw-border-strong: #9a9895;
+
+  --cw-accent-bg-default: #a23e15;
+  --cw-accent-bg-hover: #833314;
+  --cw-accent-bg-active: #682a14;
+  --cw-accent-fg-default: #a23e15;
+  --cw-accent-soft-bg: #ffdbc9;
+  --cw-accent-soft-fg: #a23e15;
+
+  --cw-status-success-fg: #16674d;
+  --cw-status-warning-fg: #6e4c10;
+  --cw-status-danger-fg: #9f2c25;
+
+  --md-surface-cont-l: #f2f0ed;
+  --md-surface-bright: #cccac8;
+  --md-outline: #73716e;
+  --md-danger-strong: #81241f;
+  --md-success-strong: #16674d;
+  --md-warning-strong: #6e4c10;
+  --focus-ring-color: #a23e15;
+}
+
+[data-contrast="high"] {
+  --cw-fg-default: #fdfcfb;
+  --cw-fg-muted: #eeedea;
+  --cw-fg-subtle: #cccac8;
+  --cw-border-subtle: #42413f;
+  --cw-border-default: #73716e;
+  --cw-border-strong: #cccac8;
+  --md-outline: #eeedea;
+}
+
+[data-theme="light"][data-contrast="high"] {
+  --cw-fg-default: #020202;
+  --cw-fg-muted: #282726;
+  --cw-fg-subtle: #42413f;
+  --cw-bg-inset: #dfdedb;
+  --cw-border-subtle: #9a9895;
+  --cw-border-default: #73716e;
+  --cw-border-strong: #42413f;
+  --md-outline: #42413f;
 }
 
 @media (prefers-contrast: more) {
-  :root {
-    --md-surface: #05070a;
-    --md-surface-cont: #0d1117;
-    --md-surface-cont-h: #171d26;
-    --md-surface-cont-hh: #232b36;
-    --md-surface-bright: #667185;
-    --md-on-surface: #ffffff;
-    --md-on-surface-var: #f7f9ff;
-    --md-outline: #e4e9f3;
-    --md-outline-var: #9aa4b6;
-    --md-stroke-soft: #959fb2;
-    --md-stroke-strong: #d2d9e8;
-    --md-primary: #ffc087;
+  :root:not([data-contrast="normal"]) {
+    --cw-fg-default: #fdfcfb;
+    --cw-fg-muted: #eeedea;
+    --cw-fg-subtle: #cccac8;
+    --cw-border-subtle: #42413f;
+    --cw-border-default: #73716e;
+    --cw-border-strong: #cccac8;
+    --md-outline: #eeedea;
   }
 }

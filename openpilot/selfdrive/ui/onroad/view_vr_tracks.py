@@ -65,6 +65,7 @@ class VrVehicle:
   opacity: float      # [0, 1] smooth fade-in / fade-out
   disp_d: float       # Hysteresis-stabilized distance for L1/L2 pill (m)
   braking: bool       # Brake light state
+  oncoming: bool = False  # Opposite-lane oncoming vehicle (v_abs <= -3.0 m/s)
 
 
 @dataclass
@@ -349,9 +350,10 @@ class VrTrackManager:
       tr = self._match_track(det, claimed)
 
       # Strict stationary rejection for adjacent tracks (prevents guardrail/sign false cars)
+      # while admitting real opposite-lane oncoming traffic (already outside ego lane >= 2.6m).
       if det.tag == 'ADJ':
         min_vabs = ADJ_KEEP_MIN_VABS_MPS if (tr is not None and tr.confirmed) else ADJ_ADMIT_MIN_VABS_MPS
-        if det.v_abs < min_vabs:
+        if -3.5 < det.v_abs < min_vabs:
           continue
 
       if tr is None:
@@ -457,6 +459,7 @@ class VrTrackManager:
       braking = tr.tag != 'ADJ' and (
         tr.a_lead < -0.45 or (tr.a_lead < -0.25 and tr.v_rel < -0.3) or tr.v_rel < -1.2
       )
+      oncoming = bool(tr.tag == 'ADJ' and tr.v_abs <= -3.0)
       out.append(VrVehicle(
         track_key=tr.key,
         d_rel=tr.d,
@@ -468,5 +471,6 @@ class VrTrackManager:
         opacity=tr.opacity,
         disp_d=tr.disp_d,
         braking=braking,
+        oncoming=oncoming,
       ))
     return out

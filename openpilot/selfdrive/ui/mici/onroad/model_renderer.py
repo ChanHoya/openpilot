@@ -128,10 +128,11 @@ class ModelRenderer(Widget):
     self._car_space_transform = transform.astype(np.float32)
     self._transform_dirty = True
 
-  def set_view_mode(self, mode: int, is_night: bool = True) -> None:
+  def set_view_mode(self, mode: int, is_night: bool = True, vr_bird_mode: bool = False) -> None:
     self._view_mode = int(mode) % 3
     self._view_3d_mode = self._view_mode == 1
     self._view_3d_is_night = is_night
+    self._vr_bird_mode = bool(vr_bird_mode)
 
   def set_view_3d_mode(self, enabled: bool, is_night: bool = True) -> None:
     self._view_mode = 1 if enabled else 0
@@ -811,6 +812,7 @@ class ModelRenderer(Widget):
       return
     if not hasattr(self, '_view_vr_scene'):
       self._view_vr_scene = ViewVrScene(is_compact=True)
+    self._view_vr_scene.set_camera_preset('bird' if getattr(self, '_vr_bird_mode', False) else 'chase')
     is_night = getattr(self, '_view_3d_is_night', getattr(self, '_fsd_is_night', True))
     self._view_vr_scene.draw(self, sm, self._rect, is_night)
 

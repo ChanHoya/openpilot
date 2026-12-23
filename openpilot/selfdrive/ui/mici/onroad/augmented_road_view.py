@@ -27,7 +27,7 @@ from openpilot.selfdrive.ui.mici.onroad.traffic_light import TrafficLight
 import math
 from openpilot.common.params import Params
 from openpilot.selfdrive.ui.onroad.augmented_road_view import is_night_time
-from openpilot.selfdrive.ui.onroad.view_3d_button import View3dButton, FsdButton
+from openpilot.selfdrive.ui.onroad.view_3d_button import View3dButton, VrCameraPresetButton, FsdButton
 
 OpState = log.SelfdriveState.OpenpilotState
 CALIBRATED = log.LiveCalibrationData.Status.calibrated
@@ -176,6 +176,7 @@ class AugmentedRoadView(CameraView):
     self._confidence_ball = ConfidenceBall()
     self._traffic_light = TrafficLight()
     self._view_3d_button = View3dButton(width=80, height=34)
+    self._vr_cam_button = VrCameraPresetButton(width=80, height=22)
     self._fsd_button = self._view_3d_button
     self._offroad_label = UnifiedLabel("start the car to\nuse openpilot", 54, FontWeight.DISPLAY,
                                        text_color=rl.Color(255, 255, 255, int(255 * 0.9)),
@@ -267,7 +268,10 @@ class AugmentedRoadView(CameraView):
   def _handle_mouse_release(self, mouse_pos: MousePos):
     # Don't trigger click callback if 3D view button or bookmark was triggered
     btn = getattr(self, '_view_3d_button', getattr(self, '_fsd_button', None))
+    vr_btn = getattr(self, '_vr_cam_button', None)
     if btn is not None and (btn.is_pressed or rl.check_collision_point_rec(mouse_pos, btn.rect)):
+      return
+    if vr_btn is not None and vr_btn.rect.width > 0 and (vr_btn.is_pressed or rl.check_collision_point_rec(mouse_pos, vr_btn.rect)):
       return
     if not self._bookmark_icon.interacting():
       super()._handle_mouse_release(mouse_pos)
@@ -309,13 +313,18 @@ class AugmentedRoadView(CameraView):
     is_view_3d = getattr(btn, 'view_3d_mode', getattr(btn, 'fsd_mode', False)) if btn is not None else False
     is_vr = view_mode == 2
     is_virtual = is_view_3d or is_vr
+    vr_cam_btn = getattr(self, '_vr_cam_button', None)
+    vr_bird_mode = bool(is_vr and vr_cam_btn is not None and vr_cam_btn.bird_mode)
     is_night = self.is_view_3d_night_mode() if hasattr(self, 'is_view_3d_night_mode') else True
     _t = time.monotonic()
     if self._suppress_camera_for_cluster or road_view_mode in (2, 3):
       rl.draw_rectangle_rec(self._content_rect, rl.BLACK)
     elif is_vr:
-      from openpilot.selfdrive.ui.onroad.view_vr_scene import draw_vr_background
-      draw_vr_background(self._content_rect, is_night)
+      from openpilot.selfdrive.ui.onroad.view_vr_scene import draw_vr_background, VR_BIRD_POSE, VR_CHASE_POSE
+      vr_scene = getattr(self._model_renderer, '_view_vr_scene', None)
+      vr_horizon = (float(vr_scene.horizon_frac) if vr_scene is not None
+                    else (VR_BIRD_POSE.horizon_frac if vr_bird_mode else VR_CHASE_POSE.horizon_frac))
+      draw_vr_background(self._content_rect, is_night, horizon_frac=vr_horizon)
     elif is_view_3d:
       self._render_3d_view_background(self._content_rect, is_night)
     else:
@@ -328,7 +337,7 @@ class AugmentedRoadView(CameraView):
     if not self._suppress_camera_for_cluster and road_view_mode in (0, 2):
       # Draw all UI overlays
       if hasattr(self._model_renderer, 'set_view_mode'):
-        self._model_renderer.set_view_mode(view_mode, is_night)
+        self._model_renderer.set_view_mode(view_mode, is_night, vr_bird_mode=vr_bird_mode)
       elif hasattr(self._model_renderer, 'set_view_3d_mode'):
         self._model_renderer.set_view_3d_mode(is_view_3d, is_night)
       elif hasattr(self._model_renderer, 'set_fsd_mode'):
@@ -377,6 +386,11 @@ class AugmentedRoadView(CameraView):
       btn_x = self._content_rect.x + self._content_rect.width - btn_w - 12
       btn_y = self._content_rect.y + 55
       btn.render(rl.Rectangle(btn_x, btn_y, btn_w, btn_h))
+      if vr_cam_btn is not None:
+        if is_vr:
+          vr_cam_btn.render(rl.Rectangle(btn_x, btn_y - 26, btn_w, 22))
+        else:
+          vr_cam_btn.set_rect(rl.Rectangle(0, 0, 0, 0))
 
     # End clipping region
     rl.end_scissor_mode()

@@ -33,6 +33,15 @@ VR_CHASE_POSE = CameraPose(
   horizon_frac=0.35,
 )
 
+# Higher bird-eye overview preset inspired by gv80-bev-replay PerformanceBirdView
+VR_BIRD_POSE = CameraPose(
+  back_m=14.2,
+  height_m=8.80,
+  pitch_deg=21.5,
+  focal_scale=0.54,
+  horizon_frac=0.26,
+)
+
 # Color palettes modeled directly on carrot-vision3d v2.3 THEMES
 VR_PALETTE = {
   True: {  # Night (dark)
@@ -163,6 +172,45 @@ class ViewVrScene:
     self._last_vehicle_textures: list[tuple[str, str]] = []
     self._last_bsd_boxes: list[tuple[str, float, float, float, float]] = []
     self._last_vehicle_boxes: list[tuple[str, float, float, float, float, float]] = []
+    self._camera_preset: str = 'chase'
+    self._bird_blend: float = 0.0
+    self._last_lead_badge: tuple[str, str] | None = None
+    self._last_nav_guidance: tuple[int, str, float] | None = None
+    self._last_adj_tags: list[tuple[str, bool]] = []
+    self._last_dist_markers: list[float] = []
+    self._last_lane_styles: dict[int, tuple[bool, bool]] = {}
+
+  def set_camera_preset(self, preset: str) -> None:
+    """Switch VR camera preset between 'chase' (default) and 'bird' (elevated overview)."""
+    self._camera_preset = 'bird' if preset == 'bird' else 'chase'
+
+  def _effective_pose(self, v_ego: float, dt: float) -> CameraPose:
+    target = 1.0 if self._camera_preset == 'bird' else 0.0
+    if dt <= 0.0:
+      self._bird_blend = target
+    else:
+      self._bird_blend += (target - self._bird_blend) * _ema_alpha(dt, 0.25)
+    b = float(np.clip(self._bird_blend, 0.0, 1.0))
+    if b <= 1e-4:
+      return VR_CHASE_POSE
+    sp = float(np.clip(np.interp(v_ego * 3.6, [20.0, 100.0], [0.0, 1.0]), 0.0, 1.0))
+    bird_back = VR_BIRD_POSE.back_m + 1.8 * sp
+    bird_h = VR_BIRD_POSE.height_m + 1.6 * sp
+    if b >= 1.0 - 1e-4:
+      return CameraPose(
+        back_m=bird_back,
+        height_m=bird_h,
+        pitch_deg=VR_BIRD_POSE.pitch_deg,
+        focal_scale=VR_BIRD_POSE.focal_scale,
+        horizon_frac=VR_BIRD_POSE.horizon_frac,
+      )
+    return CameraPose(
+      back_m=VR_CHASE_POSE.back_m + (bird_back - VR_CHASE_POSE.back_m) * b,
+      height_m=VR_CHASE_POSE.height_m + (bird_h - VR_CHASE_POSE.height_m) * b,
+      pitch_deg=VR_CHASE_POSE.pitch_deg + (VR_BIRD_POSE.pitch_deg - VR_CHASE_POSE.pitch_deg) * b,
+      focal_scale=VR_CHASE_POSE.focal_scale + (VR_BIRD_POSE.focal_scale - VR_CHASE_POSE.focal_scale) * b,
+      horizon_frac=VR_CHASE_POSE.horizon_frac + (VR_BIRD_POSE.horizon_frac - VR_CHASE_POSE.horizon_frac) * b,
+    )
 
   def _dt(self, now: float | None) -> tuple[float, float]:
     now_t = time.monotonic() if now is None else float(now)
@@ -276,6 +324,181 @@ class ViewVrScene:
     poly = self._project_strip(left, right)
     if poly.size:
       draw_polygon_solid(poly, color)
+
+  def _draw_dashed_ribbon_3d(self, curve: np.ndarray, half_w: float, z_off: float, color: rl.Color,
+                             dash_len: float = 4.5, gap_len: float = 7.5) -> None:
+    if curve.shape[0] < 2:
+      return
+    x_min = float(curve[0, 0])
+    x_max = float(curve[-1, 0])
+    cycle = dash_len + gap_len
+    phase = self._travel_m % cycle
+    xs_src = curve[:, 0]
+    ys_src = curve[:, 1]
+    zs_src = curve[:, 2]
+    x0 = x_min - phase
+    while x0 < x_max:
+      a = max(x_min, x0)
+      b = min(x_max, x0 + dash_len)
+      if b - a > 0.35:
+        seg_x = np.linspace(a, b, 3, dtype=np.float64)
+        seg = np.stack((seg_x, np.interp(seg_x, xs_src, ys_src), np.interp(seg_x, xs_src, zs_src)), axis=1)
+        self._draw_ribbon_3d(seg, half_w, z_off, color)
+      x0 += cycle
+
+  def _draw_distance_markers(self, left_bound: np.ndarray, right_bound: np.ndarray,
+                             max_dist: float, is_night: bool) -> None:
+    self._last_dist_markers.clear()
+    limit_d = min(max_dist, 95.0)
+    line_rgba = (95, 118, 148, 125) if is_night else (130, 145, 165, 115)
+    text_col = rl.Color(150, 175, 205, 185) if is_night else rl.Color(70, 88, 112, 185)
+    font = gui_app.font(FontWeight.SEMI_BOLD)
+    font_size = 11 if self._is_compact else 18
+    for d_mark in (20.0, 40.0, 60.0):
+      if d_mark > limit_d:
+        continue
+      ly = float(np.interp(d_mark, left_bound[:, 0], left_bound[:, 1]))
+      ry = float(np.interp(d_mark, right_bound[:, 0], right_bound[:, 1]))
+      lz = float(np.interp(d_mark, left_bound[:, 0], left_bound[:, 2]))
+      rz = float(np.interp(d_mark, right_bound[:, 0], right_bound[:, 2]))
+      p1 = self.camera.project_point(d_mark, ly, lz)
+      p2 = self.camera.project_point(d_mark, ry, rz)
+      if p1 is None or p2 is None:
+        continue
+      rl.draw_line_ex(rl.Vector2(float(p1[0]), float(p1[1])),
+                      rl.Vector2(float(p2[0]), float(p2[1])), 1.8, _c(line_rgba))
+      label = f"{int(d_mark)}m"
+      sz = measure_text_cached(font, label, font_size)
+      lx = float(p2[0]) - float(sz.x) - (4.0 if self._is_compact else 8.0)
+      ly_px = float(p2[1]) - float(sz.y) - 2.0
+      if self.camera._y0 <= ly_px <= self.camera._y0 + self.camera._h - float(sz.y):
+        rl.draw_text_ex(font, label, rl.Vector2(lx, ly_px), font_size, 0, text_col)
+      self._last_dist_markers.append(d_mark)
+
+  def _resolve_nav_guidance(self, sm, lane_changing: bool) -> tuple[int, str, float]:
+    valid = getattr(sm, 'valid', {})
+    cs = sm['carState'] if valid.get('carState', False) else None
+    if lane_changing:
+      m_v2 = sm['modelV2'] if valid.get('modelV2', False) else None
+      meta = getattr(m_v2, 'meta', None) if m_v2 is not None else None
+      lc_dir = str(getattr(meta, 'laneChangeDirection', '') or '').lower() if meta is not None else ''
+      dir_sign = 0
+      if 'left' in lc_dir or lc_dir == '1':
+        dir_sign = -1
+      elif 'right' in lc_dir or lc_dir == '2':
+        dir_sign = 1
+      elif cs is not None:
+        if bool(getattr(cs, 'leftBlinker', False)):
+          dir_sign = -1
+        elif bool(getattr(cs, 'rightBlinker', False)):
+          dir_sign = 1
+      if dir_sign != 0:
+        return dir_sign, 'lane_change', 0.0
+
+    cm = sm['carrotMan'] if valid.get('carrotMan', False) else None
+    if cm is not None:
+      try:
+        x_turn = int(getattr(cm, 'xTurnInfo', -1))
+        x_dist = float(getattr(cm, 'xDistToTurn', 0.0))
+      except (TypeError, ValueError):
+        x_turn, x_dist = -1, 0.0
+      if 0.0 < x_dist <= 250.0:
+        if x_turn in (1, 3):
+          return -1, 'nav_left', x_dist
+        if x_turn in (2, 4):
+          return 1, 'nav_right', x_dist
+    return 0, '', 0.0
+
+  def _draw_nav_guidance(self, lanes: list, stab_path: np.ndarray, max_dist: float, ground_z: float,
+                         dir_sign: int, reason: str, engaged: bool, is_night: bool, now_t: float) -> None:
+    if dir_sign == 0 or stab_path.shape[0] < 2:
+      return
+    nav_end = min(max_dist, 65.0)
+    is_lc = (reason == 'lane_change')
+    base_rgb = (56, 189, 248) if is_lc else (16, 185, 129)
+    pulse = 0.5 + 0.5 * math.sin(now_t * 4.5)
+    fill_a = (0.16 if not engaged else 0.20) + 0.06 * pulse
+
+    # 1) Target adjacent lane floor highlight
+    idx_a, idx_b = (0, 1) if dir_sign < 0 else (2, 3)
+    if (len(lanes) > idx_b and self._lane_gate.on[idx_a] and self._lane_gate.on[idx_b]
+        and lanes[idx_a].raw_points.shape[0] >= 2 and lanes[idx_b].raw_points.shape[0] >= 2):
+      c_a = self._extend_line_behind(lanes[idx_a].raw_points, nav_end)
+      c_b = self._extend_line_behind(lanes[idx_b].raw_points, nav_end)
+      if c_a.shape[0] >= 2 and c_b.shape[0] == c_a.shape[0]:
+        poly = self._project_strip(c_a, c_b)
+        if poly.size:
+          draw_polygon_solid(poly, _c((*base_rgb, 255), fill_a))
+    else:
+      xs = np.linspace(2.0, max(3.0, min(nav_end, float(stab_path[-1, 0]))), 16, dtype=np.float64)
+      py = np.interp(xs, stab_path[:, 0], stab_path[:, 1]) + dir_sign * 3.4
+      pz = np.interp(xs, stab_path[:, 0], stab_path[:, 2]) + ground_z
+      c_left = np.stack((xs, py - 1.6, pz), axis=1)
+      c_right = np.stack((xs, py + 1.6, pz), axis=1)
+      poly = self._project_strip(c_left, c_right)
+      if poly.size:
+        draw_polygon_solid(poly, _c((*base_rgb, 255), fill_a))
+
+    # 2) Flowing chevron arrows pulling smoothly toward target lane
+    spacing = 9.0
+    scroll = (self._travel_m + now_t * 10.0) % spacing
+    chev_end = min(nav_end, 55.0, float(stab_path[-1, 0]) - 1.0)
+    thick = 2.5 if self._is_compact else 4.0
+    chev_rgba = (*base_rgb, 235)
+    x_pos = 5.0 + scroll
+    while x_pos < chev_end:
+      pull_frac = float(np.clip((x_pos - 6.0) / 14.0, 0.0, 1.0))
+      lat_shift = dir_sign * (3.2 * pull_frac if is_lc else 1.4 * pull_frac)
+      cy = float(np.interp(x_pos, stab_path[:, 0], stab_path[:, 1])) + lat_shift
+      cz = float(np.interp(x_pos, stab_path[:, 0], stab_path[:, 2])) + ground_z
+      p_tip = self.camera.project_point(x_pos + 1.6, cy, cz)
+      p_l = self.camera.project_point(x_pos, cy - 0.85, cz)
+      p_r = self.camera.project_point(x_pos, cy + 0.85, cz)
+      if p_tip is not None and p_l is not None and p_r is not None:
+        fade = 1.0 - float(np.clip((x_pos - 32.0) / 24.0, 0.0, 0.7))
+        col = _c(chev_rgba, fade)
+        rl.draw_line_ex(rl.Vector2(float(p_l[0]), float(p_l[1])), rl.Vector2(float(p_tip[0]), float(p_tip[1])), thick, col)
+        rl.draw_line_ex(rl.Vector2(float(p_r[0]), float(p_r[1])), rl.Vector2(float(p_tip[0]), float(p_tip[1])), thick, col)
+      x_pos += spacing
+
+  def _draw_lead_target_brackets(self, cx: float, cy: float, vw: float, vh: float,
+                                 color: rl.Color, alpha: float) -> None:
+    if vw < 10.0 or vh < 10.0 or alpha <= 0.05:
+      return
+    arm = max(8.0, min(vw * 0.22, 26.0))
+    thick = 2.0 if self._is_compact else 3.2
+    pad = 3.0 if self._is_compact else 5.0
+    x0 = cx - vw * 0.5 - pad
+    x1 = cx + vw * 0.5 + pad
+    y0 = cy - vh * 0.5 - pad
+    y1 = cy + vh * 0.5 + pad
+    for vx, sx in ((x0, 1.0), (x1, -1.0)):
+      for vy, sy in ((y0, 1.0), (y1, -1.0)):
+        rl.draw_line_ex(rl.Vector2(vx, vy), rl.Vector2(vx + sx * arm, vy), thick, color)
+        rl.draw_line_ex(rl.Vector2(vx, vy), rl.Vector2(vx, vy + sy * arm), thick, color)
+
+  def _draw_mini_vehicle_tag(self, cx: float, top_y: float, text: str, is_night: bool,
+                             oncoming: bool = False) -> None:
+    font = gui_app.font(FontWeight.SEMI_BOLD)
+    font_size = 11 if self._is_compact else 18
+    sz = measure_text_cached(font, text, font_size)
+    pad_x = 6.0 if self._is_compact else 10.0
+    pad_y = 3.0 if self._is_compact else 5.0
+    w = float(sz.x) + 2.0 * pad_x
+    h = float(sz.y) + 2.0 * pad_y
+    rx = cx - w * 0.5
+    ry = top_y - h - (4.0 if self._is_compact else 6.0)
+    if oncoming:
+      bg = rl.Color(120, 42, 18, 225)
+      border = rl.Color(251, 146, 60, 240)
+      txt_col = rl.Color(255, 232, 200, 255)
+    else:
+      bg = rl.Color(15, 23, 42, 210) if is_night else rl.Color(240, 244, 248, 220)
+      border = rl.Color(100, 116, 139, 190)
+      txt_col = rl.Color(226, 232, 240, 245) if is_night else rl.Color(30, 41, 59, 245)
+    rl.draw_rectangle_rounded(rl.Rectangle(rx, ry, w, h), 0.55, 6, bg)
+    rl.draw_rectangle_rounded_lines_ex(rl.Rectangle(rx, ry, w, h), 0.55, 6, 1.4, border)
+    rl.draw_text_ex(font, text, rl.Vector2(rx + pad_x, ry + pad_y), font_size, 0, txt_col)
 
   def _draw_vr_path_ribbon(self, rect: rl.Rectangle, curve: np.ndarray, half_w: float, z_off: float,
                            is_night: bool, engaged: bool, lane_changing: bool,
@@ -471,7 +694,8 @@ class ViewVrScene:
           self._draw_vr_vehicle_sprite(bsx, bsy, bvw, bvh, tex_name, is_night, 'adj', danger, lvl * blink)
 
   def _draw_vr_vehicle_sprite(self, cx: float, cy: float, vw: float, vh: float, tex_name: str,
-                              is_night: bool, style: str, braking: bool, alpha: float) -> float:
+                              is_night: bool, style: str, braking: bool, alpha: float,
+                              oncoming: bool = False) -> float:
     """Draw carrot-vision3d perspective-matched car sprite (fallback to procedural draw_vehicle_rear)."""
     self._last_vehicle_textures.append((style, tex_name))
     tex = None
@@ -501,7 +725,10 @@ class ViewVrScene:
       rl.draw_ellipse(int(round(cx)), int(round(ground_y - draw_h * 0.02)), rx, ry,
                       rl.Color(0, 0, 0, int(np.clip((10 + 18 * t) * sh_a, 0, 255))))
 
-    base_rgb = (220, 228, 240) if is_night else (255, 255, 255)
+    if oncoming:
+      base_rgb = (255, 205, 145)
+    else:
+      base_rgb = (220, 228, 240) if is_night else (255, 255, 255)
     tint_a = int(np.clip(round(255.0 * alpha), 0, 255))
     rl.draw_texture_pro(
       tex,
@@ -545,7 +772,7 @@ class ViewVrScene:
       )
 
   def _draw_distance_pill(self, cx: float, top_y: float, text: str, is_night: bool,
-                          danger: bool, warning: bool, is_primary: bool) -> None:
+                          danger: bool, warning: bool, is_primary: bool) -> float:
     pal = VR_PALETTE[is_night]
     font = gui_app.font(FontWeight.BOLD)
     font_size = (20 if is_primary else 15) if self._is_compact else (30 if is_primary else 22)
@@ -568,6 +795,7 @@ class ViewVrScene:
 
     rl.draw_rectangle_rounded(rl.Rectangle(rx, ry, w, h), 0.95, 10, bg)
     rl.draw_text_ex(font, text, rl.Vector2(rx + pad_x, ry + pad_y), font_size, 0, rl.Color(255, 255, 255, 255))
+    return float(ry)
 
   def _draw_ego_vehicle(self, car_state, ground_z: float, is_night: bool, dt: float, now_t: float) -> None:
     """Draw 3rd-person Genesis-style ego sedan at bottom-center with brake glow & blinkers."""
@@ -764,9 +992,10 @@ class ViewVrScene:
       lat_25 = float(np.interp(25.0, path[:, 0], path[:, 1]))
       yaw = 0.35 * math.atan2(lat_25, 28.0)
 
-    self.horizon_frac = VR_CHASE_POSE.horizon_frac
+    pose = self._effective_pose(v_ego, dt)
+    self.horizon_frac = pose.horizon_frac
     self.horizon_y = float(rect.y + self.horizon_frac * rect.height)
-    self.camera.update(rect, ground_z, 0.0, yaw, dt, horizon_frac=self.horizon_frac, pose=VR_CHASE_POSE)
+    self.camera.update(rect, ground_z, 0.0, yaw, dt, horizon_frac=self.horizon_frac, pose=pose)
 
     probs = renderer._lane_line_probs
     road_edges = getattr(renderer, '_road_edges', None)
@@ -799,6 +1028,9 @@ class ViewVrScene:
             rl.draw_line_ex(rl.Vector2(p1[0], p1[1]), rl.Vector2(p2[0], p2[1]), 1.4, _c(seam_rgba, fade))
         seam_x += VR_SEAM_SPACING_M
 
+      # 20m / 40m / 60m distance reference markers
+      self._draw_distance_markers(left_bound, right_bound, max_dist, is_night)
+
     # 2. Road Edges (outer reddish-brown boundaries)
     if road_edges:
       for i, edge in enumerate(road_edges[:2]):
@@ -810,16 +1042,43 @@ class ViewVrScene:
         curve = self._extend_line_behind(raw, max_dist)
         self._draw_ribbon_3d(curve, 0.14, 0.0, _c(pal['edge'], conf))
 
-    # 3. 4 Lane Lines with smooth hysteresis fade
+    # 3. 4 Lane Lines with smooth hysteresis fade + dashed/solid/yellow differentiation
+    self._last_lane_styles.clear()
+    try:
+      left_code = int(getattr(car_state, 'leftLaneLine', -1)) if car_state is not None else -1
+    except (TypeError, ValueError):
+      left_code = -1
+    try:
+      right_code = int(getattr(car_state, 'rightLaneLine', -1)) if car_state is not None else -1
+    except (TypeError, ValueError):
+      right_code = -1
     for i in range(min(4, len(lanes))):
       lvl = lane_levels[i]
       if lvl <= 0.02 or lanes[i].raw_points.shape[0] < 2:
         continue
       is_ego = i in (1, 2)
-      col = pal['lane_ego'] if is_ego else pal['lane_adj']
-      hw = 0.095 if is_ego else 0.075
+      if is_ego:
+        code = left_code if i == 1 else right_code
+        is_dashed = (code >= 0 and code % 10 == 0)
+        is_yellow = (code >= 20)
+        col = (224, 204, 48, 245) if is_yellow else pal['lane_ego']
+        hw = 0.095
+      else:
+        code = -1
+        is_dashed = True
+        is_yellow = False
+        col = pal['lane_adj']
+        hw = 0.075
+      self._last_lane_styles[i] = (is_dashed, is_yellow)
       curve = self._extend_line_behind(lanes[i].raw_points, max_dist)
-      self._draw_ribbon_3d(curve, hw, 0.0, _c(col, lvl))
+      if is_dashed:
+        self._draw_dashed_ribbon_3d(curve, hw, 0.0, _c(col, lvl))
+      else:
+        self._draw_ribbon_3d(curve, hw, 0.0, _c(col, lvl))
+        if i == 1 and code >= 0 and code % 10 == 4:
+          dbl_curve = curve.copy()
+          dbl_curve[:, 1] -= 0.26
+          self._draw_ribbon_3d(dbl_curve, hw * 0.85, 0.0, _c(col, lvl))
 
     # 4. Radar + Vision Vehicle Fusion (compute before path so path stops cleanly behind L1)
     started_frame = getattr(ui_state, 'started_frame', 0)
@@ -837,6 +1096,10 @@ class ViewVrScene:
     meta = getattr(m_v2, 'meta', None) if m_v2 is not None else None
     lc_raw = str(getattr(meta, 'laneChangeState', 'off')).lower() if meta is not None else 'off'
     lane_changing = lc_raw in ('prelanechange', 'lanechangestarting', 'lanechangefinishing', '1', '2', '3')
+    nav_dir, nav_reason, nav_dist = self._resolve_nav_guidance(sm, lane_changing)
+    self._last_nav_guidance = (nav_dir, nav_reason, float(nav_dist)) if nav_dir != 0 else None
+    if nav_dir != 0:
+      self._draw_nav_guidance(lanes, stab_path, max_dist, ground_z, nav_dir, nav_reason, engaged, is_night, now_t)
     self._draw_vr_path_ribbon(rect, stab_path, 0.92, ground_z, is_night, engaged, lane_changing, dt, now_t)
 
     # 5.5 Approaching Speed Bump on VR road surface
@@ -886,6 +1149,10 @@ class ViewVrScene:
     self._draw_blindspot_zones(car_state, ground_z, is_night, dt, now_t)
 
     # 7. Vehicles (already sorted far -> near)
+    lp = sm['longitudinalPlan'] if getattr(sm, 'valid', {}).get('longitudinalPlan', False) else None
+    fcw = bool(getattr(lp, 'fcw', False)) if lp is not None else False
+    self._last_lead_badge = None
+    self._last_adj_tags.clear()
     for veh in vehicles:
       z_rel = float(np.interp(veh.d_rel, path[:, 0], path[:, 2]))
       if veh.tag == 'L1':
@@ -911,12 +1178,37 @@ class ViewVrScene:
       sx, sy, vw, vh = box
       self._last_vehicle_boxes.append((veh.tag, float(veh.d_rel), float(sx), float(sy), float(vw), float(vh)))
       style = 'adj' if veh.tag == 'ADJ' else ('lead_two' if veh.tag == 'L2' else 'lead')
-      top_y = self._draw_vr_vehicle_sprite(sx, sy, vw, vh, tex_name, is_night, style, veh.braking, veh.opacity)
+      top_y = self._draw_vr_vehicle_sprite(sx, sy, vw, vh, tex_name, is_night, style, veh.braking, veh.opacity,
+                                           oncoming=veh.oncoming)
 
       if veh.tag == 'L1' and veh.opacity > 0.35:
+        v_rel_kph = veh.v_rel * 3.6
         ttc = -veh.d_rel / veh.v_rel if veh.v_rel < -0.5 else 999.0
-        pill_text = f"{veh.disp_d:.1f} m"
-        self._draw_distance_pill(sx, top_y, pill_text, is_night, ttc < 2.5, ttc < 4.5, True)
+        danger = fcw or ttc < 2.5
+        warning = (not danger) and (veh.braking or ttc < 4.5)
+        bracket_col = _c(pal['danger'] if danger else (pal['warn'] if warning else pal['accent']), veh.opacity)
+        self._draw_lead_target_brackets(sx, sy, vw, vh, bracket_col, veh.opacity)
+        pill_text = f"{veh.disp_d:.1f} m" + (f"  {v_rel_kph:+.0f}km/h" if abs(v_rel_kph) >= 1.0 else "")
+        pill_top = self._draw_distance_pill(sx, top_y, pill_text, is_night, danger, warning, True)
+        alert_text = "FCW" if (fcw or ttc < 2.2) else ("BRAKING" if veh.braking else "")
+        if alert_text:
+          font = gui_app.font(FontWeight.BOLD)
+          af_size = 13 if self._is_compact else 22
+          asz = measure_text_cached(font, alert_text, af_size)
+          alert_col = _c(pal['danger'] if alert_text == "FCW" else pal['warn'], veh.opacity)
+          rl.draw_text_ex(font, alert_text, rl.Vector2(sx - float(asz.x) * 0.5, pill_top - float(asz.y) - 4.0),
+                          af_size, 0, alert_col)
+        self._last_lead_badge = (pill_text, alert_text)
+      elif veh.tag == 'ADJ' and veh.opacity > 0.45:
+        if veh.oncoming:
+          tag_text = f"◀ {int(round(veh.d_rel))}m"
+          self._draw_mini_vehicle_tag(sx, top_y, tag_text, is_night, oncoming=True)
+          self._last_adj_tags.append((tag_text, True))
+        elif veh.d_rel <= 32.0 and abs(veh.y_dev) <= 8.5:
+          v_kph = max(0, int(round(veh.v_abs * 3.6)))
+          tag_text = f"{int(round(veh.d_rel))}m · {v_kph}"
+          self._draw_mini_vehicle_tag(sx, top_y, tag_text, is_night, oncoming=False)
+          self._last_adj_tags.append((tag_text, False))
 
     # 8. Ego Vehicle (bottom-center foreground)
     self._draw_ego_vehicle(car_state, ground_z, is_night, dt, now_t)

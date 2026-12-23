@@ -1904,6 +1904,229 @@ def test_vr_bsd_car_behind_ego_and_standstill_lead_smaller_than_ego(monkeypatch)
   assert view_vr_scene.VR_PATH_RAINBOW_LIGHT_DAY <= 0.56
 
 
+def test_vr_lead_rel_speed_alert_and_brackets(monkeypatch):
+  from openpilot.selfdrive.ui.onroad import view_vr_scene, view_3d_scene, view_3d_draw
+  from openpilot.selfdrive.ui.onroad.view_vr_scene import ViewVrScene
+
+  monkeypatch.setattr(view_vr_scene, "draw_polygon_solid", lambda pts, col: None)
+  monkeypatch.setattr(view_vr_scene, "draw_polygon", lambda rect, pts, color=None, gradient=None: None)
+  monkeypatch.setattr(view_vr_scene, "measure_text_cached", lambda font, text, size: rl.Vector2(len(str(text)) * 10, 24))
+  monkeypatch.setattr(view_3d_scene, "draw_polygon_solid", lambda pts, col: None)
+  monkeypatch.setattr(view_3d_draw, "draw_vehicle_rear", lambda *a, **k: None)
+
+  texts = []
+  lines = []
+  monkeypatch.setattr(rl, "draw_text_ex", lambda _f, txt, _pos, _sz, _sp, _col: texts.append(str(txt)))
+  monkeypatch.setattr(rl, "draw_line_ex", lambda p1, p2, t, col: lines.append((float(p1.x), float(p1.y), float(p2.x), float(p2.y), float(t))))
+
+  renderer = _scene_renderer(curve_y=0.0)
+  sm = FakeSubMaster(
+    carState=SimpleNamespace(vEgo=18.0, aEgo=0.0, brakeLights=False, brakePressed=False,
+                             leftBlinker=False, rightBlinker=False, leftBlindspot=False, rightBlindspot=False),
+    selfdriveState=SimpleNamespace(enabled=True),
+    longitudinalPlan=SimpleNamespace(fcw=False),
+    radarState=SimpleNamespace(
+      leadOne=SimpleNamespace(status=True, radar=True, dRel=18.0, yRel=0.0, dPath=0.0, vLat=0.0,
+                              vRel=-5.0, vLeadK=13.0, aLead=-1.2, radarTrackId=7),
+      leadTwo=None, leadsLeft=[], leadsRight=[],
+    ),
+    liveTracks=SimpleNamespace(hasDisplayData=False, points=[]),
+  )
+
+  vr = ViewVrScene(is_compact=False)
+  vr.draw(renderer, sm, C3_RECT, is_night=True, now=10.0)
+  assert vr._last_lead_badge is not None
+  pill_text, alert_text = vr._last_lead_badge
+  assert "18.0 m" in pill_text and "-18km/h" in pill_text
+  assert alert_text == "BRAKING"
+  assert any(t == "BRAKING" for t in texts)
+  # 4 L-shaped corners = 8 thick bracket segments (>= 3.0px)
+  assert sum(1 for *_xy, t in lines if t >= 3.0) >= 8
+
+  # FCW overrides BRAKING alert
+  sm['longitudinalPlan'].fcw = True
+  vr.draw(renderer, sm, C3_RECT, is_night=True, now=10.05)
+  assert vr._last_lead_badge is not None and vr._last_lead_badge[1] == "FCW"
+
+
+def test_vr_nav_guidance_lane_highlight_and_chevrons(monkeypatch):
+  from openpilot.selfdrive.ui.onroad import view_vr_scene, view_3d_scene, view_3d_draw
+  from openpilot.selfdrive.ui.onroad.view_vr_scene import ViewVrScene
+
+  polys = []
+  lines = []
+  monkeypatch.setattr(view_vr_scene, "draw_polygon_solid", lambda pts, col: polys.append((int(col.r), int(col.g), int(col.b), int(col.a))))
+  monkeypatch.setattr(view_vr_scene, "draw_polygon", lambda rect, pts, color=None, gradient=None: None)
+  monkeypatch.setattr(view_vr_scene, "measure_text_cached", lambda font, text, size: rl.Vector2(len(str(text)) * 10, 20))
+  monkeypatch.setattr(view_3d_scene, "draw_polygon_solid", lambda pts, col: None)
+  monkeypatch.setattr(view_3d_draw, "draw_vehicle_rear", lambda *a, **k: None)
+  monkeypatch.setattr(rl, "draw_line_ex", lambda p1, p2, t, col: lines.append((int(col.r), int(col.g), int(col.b), float(t))))
+
+  renderer = _scene_renderer(curve_y=0.0)
+  sm = FakeSubMaster(
+    carState=SimpleNamespace(vEgo=20.0, aEgo=0.0, brakeLights=False, brakePressed=False,
+                             leftBlinker=False, rightBlinker=True, leftBlindspot=False, rightBlindspot=False),
+    selfdriveState=SimpleNamespace(enabled=True),
+    modelV2=SimpleNamespace(meta=SimpleNamespace(laneChangeState="laneChangeStarting", laneChangeDirection="right")),
+    carrotMan=SimpleNamespace(xTurnInfo=-1, xDistToTurn=0.0),
+    radarState=SimpleNamespace(leadOne=None, leadTwo=None, leadsLeft=[], leadsRight=[]),
+    liveTracks=SimpleNamespace(hasDisplayData=False, points=[]),
+  )
+
+  vr = ViewVrScene(is_compact=False)
+  vr.draw(renderer, sm, C3_RECT, is_night=True, now=5.0)
+  assert vr._last_nav_guidance == (1, 'lane_change', 0.0)
+  assert any(r == 56 and g == 189 and b == 248 for r, g, b, _a in polys)
+  assert any(r == 56 and g == 189 and b == 248 and t >= 3.5 for r, g, b, t in lines)
+
+  # Upcoming TBT right turn (no active lane change) triggers emerald nav guidance
+  polys.clear()
+  lines.clear()
+  sm['modelV2'].meta.laneChangeState = "off"
+  sm['carState'].rightBlinker = False
+  sm['carrotMan'] = SimpleNamespace(xTurnInfo=2, xDistToTurn=80.0)
+  vr.draw(renderer, sm, C3_RECT, is_night=True, now=5.1)
+  assert vr._last_nav_guidance == (1, 'nav_right', 80.0)
+  assert any(r == 16 and g == 185 and b == 129 for r, g, b, _a in polys)
+  assert any(r == 16 and g == 185 and b == 129 and t >= 3.5 for r, g, b, t in lines)
+
+
+def test_vr_distance_markers_and_lane_styles(monkeypatch):
+  from openpilot.selfdrive.ui.onroad import view_vr_scene, view_3d_scene, view_3d_draw
+  from openpilot.selfdrive.ui.onroad.view_vr_scene import ViewVrScene
+
+  polys = []
+  monkeypatch.setattr(view_vr_scene, "draw_polygon_solid", lambda pts, col: polys.append((int(col.r), int(col.g), int(col.b))))
+  monkeypatch.setattr(view_vr_scene, "draw_polygon", lambda rect, pts, color=None, gradient=None: None)
+  monkeypatch.setattr(view_vr_scene, "measure_text_cached", lambda font, text, size: rl.Vector2(len(str(text)) * 10, 18))
+  monkeypatch.setattr(view_3d_scene, "draw_polygon_solid", lambda pts, col: None)
+  monkeypatch.setattr(view_3d_draw, "draw_vehicle_rear", lambda *a, **k: None)
+
+  texts = []
+  monkeypatch.setattr(rl, "draw_text_ex", lambda _f, txt, _pos, _sz, _sp, _col: texts.append(str(txt)))
+
+  renderer = _scene_renderer(curve_y=0.0)
+  renderer._lane_line_probs = [0.75, 0.9, 0.75, 0.75]
+  sm = FakeSubMaster(
+    carState=SimpleNamespace(vEgo=15.0, aEgo=0.0, brakeLights=False, brakePressed=False,
+                             leftBlinker=False, rightBlinker=False, leftBlindspot=False, rightBlindspot=False,
+                             leftLaneLine=20, rightLaneLine=12),
+    selfdriveState=SimpleNamespace(enabled=True),
+    radarState=SimpleNamespace(leadOne=None, leadTwo=None, leadsLeft=[], leadsRight=[]),
+    liveTracks=SimpleNamespace(hasDisplayData=False, points=[]),
+  )
+
+  vr = ViewVrScene(is_compact=False)
+  vr.draw(renderer, sm, C3_RECT, is_night=True, now=1.0)
+  assert vr._last_dist_markers == [20.0, 40.0, 60.0]
+  assert "20m" in texts and "40m" in texts and "60m" in texts
+  assert vr._last_lane_styles[1] == (True, True)    # 20 -> dashed yellow
+  assert vr._last_lane_styles[2] == (False, False)  # 12 -> solid white
+  assert vr._last_lane_styles[0] == (True, False)   # outer lane -> dashed
+  assert any(r == 224 and g == 204 and b == 48 for r, g, b in polys)
+
+  sm['carState'].leftLaneLine = 22  # solid yellow
+  vr.draw(renderer, sm, C3_RECT, is_night=True, now=1.1)
+  assert vr._last_lane_styles[1] == (False, True)
+
+
+def test_vr_adjacent_mini_tags_and_oncoming_distinction(monkeypatch):
+  from openpilot.selfdrive.ui.onroad import view_vr_scene, view_3d_scene, view_3d_draw
+  from openpilot.selfdrive.ui.onroad.view_vr_scene import ViewVrScene
+
+  monkeypatch.setattr(view_vr_scene, "draw_polygon_solid", lambda pts, col: None)
+  monkeypatch.setattr(view_vr_scene, "draw_polygon", lambda rect, pts, color=None, gradient=None: None)
+  monkeypatch.setattr(view_vr_scene, "measure_text_cached", lambda font, text, size: rl.Vector2(len(str(text)) * 10, 18))
+  monkeypatch.setattr(view_3d_scene, "draw_polygon_solid", lambda pts, col: None)
+  monkeypatch.setattr(view_3d_draw, "draw_vehicle_rear", lambda *a, **k: None)
+
+  renderer = _scene_renderer(curve_y=0.0)
+  sm = FakeSubMaster(
+    carState=SimpleNamespace(vEgo=15.0, aEgo=0.0, brakeLights=False, brakePressed=False,
+                             leftBlinker=False, rightBlinker=False, leftBlindspot=False, rightBlindspot=False),
+    selfdriveState=SimpleNamespace(enabled=True),
+    radarState=SimpleNamespace(
+      leadOne=None,
+      leadTwo=None,
+      leadsLeft=[
+        # Real opposite-lane oncoming vehicle (outside ego lane >= 2.6m)
+        SimpleNamespace(status=True, radar=True, dRel=22.0, yRel=3.8, dPath=0.0, vLat=0.0,
+                        vRel=-30.0, vLeadK=-15.0, aLead=0.0, radarTrackId=41),
+        # Ego-lane reverse clutter -> MUST stay rejected
+        SimpleNamespace(status=True, radar=True, dRel=15.0, yRel=0.5, dPath=0.0, vLat=0.0,
+                        vRel=-25.0, vLeadK=-10.0, aLead=0.0, radarTrackId=42),
+        # Stationary clutter -> MUST stay rejected
+        SimpleNamespace(status=True, radar=True, dRel=18.0, yRel=3.6, dPath=0.0, vLat=0.0,
+                        vRel=-15.0, vLeadK=0.0, aLead=0.0, radarTrackId=43),
+      ],
+      leadsRight=[
+        SimpleNamespace(status=True, radar=True, dRel=18.0, yRel=-3.5, dPath=0.0, vLat=0.0,
+                        vRel=2.0, vLeadK=17.0, aLead=0.0, radarTrackId=44),
+      ],
+    ),
+    liveTracks=SimpleNamespace(hasDisplayData=False, points=[]),
+  )
+
+  vr = ViewVrScene(is_compact=False)
+  vr.draw(renderer, sm, C3_RECT, is_night=True, now=10.00)
+  vr.draw(renderer, sm, C3_RECT, is_night=True, now=10.15)
+  oncoming_tags = [t for t, is_onc in vr._last_adj_tags if is_onc]
+  normal_tags = [t for t, is_onc in vr._last_adj_tags if not is_onc]
+  assert len(oncoming_tags) == 1 and "◀" in oncoming_tags[0]
+  assert len(normal_tags) == 1 and "18m" in normal_tags[0]
+
+
+def test_vr_camera_preset_bird_view_toggle_and_button(monkeypatch):
+  from openpilot.selfdrive.ui.onroad import view_vr_scene, view_3d_scene, view_3d_draw
+  from openpilot.selfdrive.ui.onroad.view_3d_button import View3dButton, VrCameraPresetButton, VIEW_MODE_AR, VIEW_MODE_3D, VIEW_MODE_VR
+  from openpilot.selfdrive.ui.onroad.view_vr_scene import ViewVrScene
+
+  monkeypatch.setattr(view_vr_scene, "draw_polygon_solid", lambda pts, col: None)
+  monkeypatch.setattr(view_vr_scene, "draw_polygon", lambda rect, pts, color=None, gradient=None: None)
+  monkeypatch.setattr(view_vr_scene, "measure_text_cached", lambda font, text, size: rl.Vector2(len(str(text)) * 10, 18))
+  monkeypatch.setattr(view_3d_scene, "draw_polygon_solid", lambda pts, col: None)
+  monkeypatch.setattr(view_3d_draw, "draw_vehicle_rear", lambda *a, **k: None)
+
+  # 1) View3dButton 3-state cycle remains intact
+  fake_params = FakeParams(initial=False)
+  monkeypatch.setattr("openpilot.selfdrive.ui.onroad.view_3d_button.Params", lambda: fake_params)
+  vbtn = View3dButton()
+  assert vbtn.view_mode == VIEW_MODE_AR
+  vbtn._handle_mouse_release(None)
+  assert vbtn.view_mode == VIEW_MODE_3D
+  vbtn._handle_mouse_release(None)
+  assert vbtn.view_mode == VIEW_MODE_VR
+  vbtn._handle_mouse_release(None)
+  assert vbtn.view_mode == VIEW_MODE_AR
+
+  # 2) VrCameraPresetButton toggles chase <-> bird
+  cam_btn = VrCameraPresetButton()
+  assert cam_btn.bird_mode is False and cam_btn.preset == 'chase'
+  cam_btn._handle_mouse_release(None)
+  assert cam_btn.bird_mode is True and cam_btn.preset == 'bird'
+  cam_btn._handle_mouse_release(None)
+  assert cam_btn.bird_mode is False and cam_btn.preset == 'chase'
+
+  # 3) ViewVrScene elevates camera and lowers horizon_frac in bird preset
+  renderer = _scene_renderer(curve_y=0.0)
+  sm = FakeSubMaster(
+    carState=SimpleNamespace(vEgo=25.0, aEgo=0.0, brakeLights=False, brakePressed=False,
+                             leftBlinker=False, rightBlinker=False, leftBlindspot=False, rightBlindspot=False),
+    selfdriveState=SimpleNamespace(enabled=True),
+    radarState=SimpleNamespace(leadOne=None, leadTwo=None, leadsLeft=[], leadsRight=[]),
+    liveTracks=SimpleNamespace(hasDisplayData=False, points=[]),
+  )
+  vr = ViewVrScene(is_compact=False)
+  vr.draw(renderer, sm, C3_RECT, is_night=True, now=1.0)
+  chase_h = vr.camera._pose.height_m
+  chase_hor = vr.horizon_frac
+
+  vr.set_camera_preset('bird')
+  vr.draw(renderer, sm, C3_RECT, is_night=True, now=1.0)
+  assert vr.camera._pose.height_m > 8.0 and vr.camera._pose.height_m > chase_h + 4.0
+  assert vr.horizon_frac < 0.30 and vr.horizon_frac < chase_hor
+
+
 
 
 

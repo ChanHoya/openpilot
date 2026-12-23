@@ -49,17 +49,16 @@ RAMP_DESIRED_SOURCES = frozenset({"hda_ramp"})
 
 
 def stock_should_stop(v_ego: float, a_target: float, *, v_ego_stopping: float = 0.3, radar_lead=None) -> bool:
-  v_stop = float(v_ego_stopping) if math.isfinite(v_ego_stopping) else 0.3
-  v_stop = max(0.3, v_stop)
-  if v_ego < v_stop and a_target < 0.1:
-    return True
   if radar_lead is not None and bool(getattr(radar_lead, "status", False)):
     d_rel = float(getattr(radar_lead, "dRel", 999.0))
     v_lead = float(getattr(radar_lead, "vLead", 999.0))
-    if (math.isfinite(d_rel) and math.isfinite(v_lead)
-        and d_rel <= 4.5 and v_lead < 0.55 and v_ego < 0.75 and a_target < 0.1):
-      return True
-  return False
+    if math.isfinite(d_rel) and math.isfinite(v_lead):
+      if d_rel <= 4.8 and v_lead < 0.55:
+        return bool(v_ego < 0.75 and a_target < 0.1)
+      return bool(v_ego < 0.30 and v_lead < 0.45 and a_target < 0.1)
+  v_stop = float(v_ego_stopping) if math.isfinite(v_ego_stopping) else 0.3
+  v_stop = min(max(0.3, v_stop), 0.35)
+  return bool(v_ego < v_stop and a_target < 0.1)
 
 
 def stock_get_accel_from_plan(speeds, accels, t_idxs, action_t: float = DT_MDL) -> float:
@@ -386,6 +385,8 @@ class StockLongitudinalPlanner:
 
     self._cam_cap_age = (self._cam_cap_age + self.dt) if (camera_bump_capped and not reset_state) else 0.0
     self.v_desired_filter.x = max(0.0, float(self.v_desired_filter.update(v_ego)))
+    if self.output_a_target < -0.05 and self.v_desired_filter.x < v_ego - 0.15:
+      self.v_desired_filter.x = max(self.v_desired_filter.x, v_ego - 0.15)
 
     roll = _read_live_roll(sm)
     pitch = _read_live_pitch(sm)
@@ -400,11 +401,12 @@ class StockLongitudinalPlanner:
     prev_accel_constraint = not (reset_state or bool(cs.standstill))
     self.mpc.set_weights(prev_accel_constraint, personality=personality)
     if self.CP.openpilotLongitudinalControl:
-      self.mpc.set_cur_state(self.v_desired_filter.x, self.output_a_target)
-      self.mpc.update(model_v2, sm["radarState"], personality=personality, e2e_accel=output_a_target_e2e_raw)
+      v_mpc = max(self.v_desired_filter.x, v_ego) if self.output_a_target < -0.05 else self.v_desired_filter.x
+      self.mpc.set_cur_state(v_mpc, self.output_a_target)
+      self.mpc.update(model_v2, sm["radarState"], personality=personality, e2e_accel=output_a_target_e2e_raw, pitch=pitch)
     else:
       self.mpc.set_cur_state(v_ego, float(cs.aEgo))
-      self.mpc.update(None, sm["radarState"], personality=personality, e2e_accel=output_a_target_e2e_raw)
+      self.mpc.update(None, sm["radarState"], personality=personality, e2e_accel=output_a_target_e2e_raw, pitch=pitch)
 
     self.v_desired_trajectory = np.interp(CONTROL_N_T_IDX, T_IDXS_MPC, self.mpc.v_solution)
     self.a_desired_trajectory = np.interp(CONTROL_N_T_IDX, T_IDXS_MPC, self.mpc.a_solution)
@@ -425,6 +427,7 @@ class StockLongitudinalPlanner:
       radar_lead=sm["radarState"].leadOne,
     )
 
+    lead_one = sm["radarState"].leadOne
     if camera_bump_capped and not bool(sm["controlsState"].forceDecel):
       self.a_cruise = get_camera_bump_cruise_accel(
         v_cruise, self.v_desired_filter.x, self.a_cruise, self.output_a_target,
@@ -432,7 +435,7 @@ class StockLongitudinalPlanner:
       )
     else:
       self.a_cruise = get_cruise_accel(v_cruise, self.v_desired_filter.x, self.a_cruise, self.output_a_target, self.dt, a_cruise_min)
-    cruise_should_stop = stock_should_stop(v_ego, self.a_cruise, v_ego_stopping=v_ego_stopping)
+    cruise_should_stop = stock_should_stop(v_ego, self.a_cruise, v_ego_stopping=v_ego_stopping, radar_lead=lead_one)
 
     camera_bump_suppress_boost = bool(camera_bump_capped and (v_ego >= v_cruise - 2.5))
     output_a_target_e2e = self.accel_boost.update(
@@ -443,6 +446,7 @@ class StockLongitudinalPlanner:
       v_cruise=v_cruise,
       should_stop_e2e=output_should_stop_e2e,
       desired_follow_dist=float(self.mpc.desired_distance),
+      pitch=pitch,
     )
 
     candidates = [
@@ -453,11 +457,10 @@ class StockLongitudinalPlanner:
     output_a_target, self.mpc.source, _ = min(candidates, key=lambda c: c[0])
     if curve_offset < -0.05 and not soft_hold_active:
       output_a_target = min(output_a_target, curve_offset)
-    self.output_should_stop = any(stop_flag for _, _, stop_flag in candidates) or soft_hold_active
+    final_should_stop = stock_should_stop(v_ego, output_a_target, v_ego_stopping=v_ego_stopping, radar_lead=lead_one)
+    self.output_should_stop = any(stop_flag for _, _, stop_flag in candidates) or final_should_stop or soft_hold_active
     if soft_hold_active:
       output_a_target = min(output_a_target, 0.0)
-
-    lead_one = sm["radarState"].leadOne
     lead_status = bool(getattr(lead_one, "status", False))
     lead_radar = bool(getattr(lead_one, "radar", True))
     d_rel = float(getattr(lead_one, "dRel", 1e3) or 1e3) if lead_status else 1e3

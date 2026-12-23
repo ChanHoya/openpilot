@@ -98,13 +98,17 @@ class LongControl:
     self.use_accel_pid = bool(self.stock_longitudinal_mode or CP.brand == "toyota")
 
   def _apply_stock_10_longitudinal_tuning(self):
-    # openpilot 1.0 LongControl uses accel error (a_target - a_ego) with kp=0, ki from CP, kf=1.0.
-    self.pid._k_p = ([0.0], [0.0])
+    # openpilot 1.0 LongControl uses accel error (a_target - a_ego) with kf=1.0.
+    # For Hyundai without explicit stock ki, add low-speed accel PID gains that
+    # fade cleanly to 0 before highway speeds to overcome torque-converter creep
+    # and braking lag without altering >= 45 km/h pure feedforward behavior.
     ki_bp = list(self.CP.longitudinalTuning.kiBP)
     ki_v = list(self.CP.longitudinalTuning.kiV)
     if self.CP.brand == "hyundai" and (not ki_v or max(abs(float(v)) for v in ki_v) < 1e-6):
-      self.pid._k_i = ([0.0, 3.0, 5.0], [0.20, 0.10, 0.0])
+      self.pid._k_p = ([0.0, 4.0, 9.0], [0.20, 0.10, 0.0])
+      self.pid._k_i = ([0.0, 4.0, 8.0, 12.0], [0.55, 0.40, 0.18, 0.0])
     else:
+      self.pid._k_p = ([0.0], [0.0])
       self.pid._k_i = (ki_bp, ki_v)
     self.pid.k_f = 1.0
     self.stopping_accel = float(self.CP.stopAccel)
@@ -153,7 +157,7 @@ class LongControl:
     self.pid.reset()
     self.coasting.reset()
 
-  def update(self, active, CS, long_plan, accel_limits, t_since_plan, radarState, parallax=None):
+  def update(self, active, CS, long_plan, accel_limits, t_since_plan, radarState, parallax=None, pitch: float = 0.0):
 
     soft_hold_active = CS.softHoldActive > 0
     a_target_ff = long_plan.aTarget
@@ -236,7 +240,22 @@ class LongControl:
       else:
         error = v_target_now - CS.vEgo
       previous_integral = self.pid.i
-      output_accel = self.pid.update(error, speed=CS.vEgo, feedforward=a_target_ff)
+      if self.stock_longitudinal_mode and self.use_accel_pid:
+        # Prevent prior hard-brake overshoot from keeping a positive integral during braking.
+        if a_target_ff < -0.15 and self.pid.i > 0.0:
+          self.pid.i = 0.0
+        # Physical downhill gravity feedforward during low-speed Hyundai braking.
+        dh_ff = 0.0
+        if (self.CP.brand == "hyundai" and math.isfinite(pitch)
+            and pitch < -0.02 and a_target_ff < -0.05 and CS.vEgo < 15.0):
+          v_fade = float(np.clip(np.interp(CS.vEgo, [10.0, 15.0], [1.0, 0.0]), 0.0, 1.0))
+          brk_fade = float(np.clip(np.interp(-a_target_ff, [0.05, 0.25], [0.0, 1.0]), 0.0, 1.0))
+          dh_ff = float(np.clip((pitch + 0.015) * 6.5, -0.50, 0.0)) * v_fade * brk_fade
+        output_accel = self.pid.update(error, speed=CS.vEgo, feedforward=a_target_ff + dh_ff)
+        if a_target_ff < -0.25 and self.pid.i > 0.0:
+          self.pid.i = 0.0
+      else:
+        output_accel = self.pid.update(error, speed=CS.vEgo, feedforward=a_target_ff)
       if relief > 0.0 and output_accel < 0.0:
         # Preserve the ordinary PID exactly for positive commands and at 0%.
         # Do not integrate a speed error whose braking output we are suppressing.

@@ -77,11 +77,11 @@ def get_T_FOLLOW(personality=log.LongitudinalPersonality.standard, v_ego: float 
   has_v = v_ego is not None and math.isfinite(float(v_ego))
   if key == int(log.LongitudinalPersonality.aggressive):
     if has_v:
-      return float(np.interp(float(v_ego), [3.0, 14.0], [0.92, 1.05]))
+      return float(np.interp(float(v_ego), [3.0, 14.0], [1.00, 1.05]))
     return 1.05
   if key == int(log.LongitudinalPersonality.standard):
     if has_v:
-      return float(np.interp(float(v_ego), [3.0, 14.0], [1.18, 1.30]))
+      return float(np.interp(float(v_ego), [3.0, 14.0], [1.22, 1.30]))
     return 1.30
   if key == int(log.LongitudinalPersonality.relaxed):
     return 1.50
@@ -90,18 +90,20 @@ def get_T_FOLLOW(personality=log.LongitudinalPersonality.standard, v_ego: float 
   return 1.30
 
 
-def get_STOP_DISTANCE(personality=log.LongitudinalPersonality.standard, v_ego: float | None = None) -> float:
+def get_STOP_DISTANCE(personality=log.LongitudinalPersonality.standard, v_ego: float | None = None,
+                      pitch: float = 0.0) -> float:
   key = _personality_key(personality)
   has_v = v_ego is not None and math.isfinite(float(v_ego))
   if key == int(log.LongitudinalPersonality.aggressive):
-    if has_v:
-      return float(np.interp(float(v_ego), [0.0, 14.0], [4.2, STOP_DISTANCE]))
-    return STOP_DISTANCE
-  if key == int(log.LongitudinalPersonality.standard):
-    if has_v:
-      return float(np.interp(float(v_ego), [0.0, 14.0], [4.8, STOP_DISTANCE]))
-    return STOP_DISTANCE
-  return STOP_DISTANCE
+    base_stop = float(np.interp(float(v_ego), [0.0, 14.0], [5.4, STOP_DISTANCE])) if has_v else STOP_DISTANCE
+  elif key == int(log.LongitudinalPersonality.standard):
+    base_stop = float(np.interp(float(v_ego), [0.0, 14.0], [5.8, STOP_DISTANCE])) if has_v else STOP_DISTANCE
+  else:
+    base_stop = STOP_DISTANCE
+  dh_margin = 0.0
+  if math.isfinite(pitch) and pitch < -0.025:
+    dh_margin = float(np.clip(np.interp(-pitch, [0.025, 0.075], [0.0, 1.2]), 0.0, 1.2))
+  return base_stop + dh_margin
 
 
 def get_stopped_equivalence_factor(v_lead, brake: float = COMFORT_BRAKE):
@@ -292,9 +294,9 @@ class StockLongitudinalMpc:
     return radar_xv
 
   def update(self, modelV2, radarstate, personality=log.LongitudinalPersonality.standard,
-             *, e2e_accel: float | None = None) -> None:
+             *, e2e_accel: float | None = None, pitch: float = 0.0) -> None:
     t_follow = get_T_FOLLOW(personality, v_ego=float(self.x0[1]))
-    stop_dist = get_STOP_DISTANCE(personality, v_ego=float(self.x0[1]))
+    stop_dist = get_STOP_DISTANCE(personality, v_ego=float(self.x0[1]), pitch=pitch)
     self.t_follow = t_follow
     self.stop_distance = stop_dist
 

@@ -57,7 +57,8 @@ class AccelBoost:
 
   def update(self, sm, output_a_target_e2e: float, curve_offset: float, *,
              camera_bump_capped: bool = False, v_cruise: float | None = None,
-             should_stop_e2e: bool = False, desired_follow_dist: float | None = None) -> float:
+             should_stop_e2e: bool = False, desired_follow_dist: float | None = None,
+             pitch: float = 0.0) -> float:
     personality = sm['selfdriveState'].personality
     bias, gain = get_accel_boost(personality)
     pos = sm['modelV2'].position
@@ -97,7 +98,7 @@ class AccelBoost:
           follow_gap_scale = float(np.interp(excess_gap, [0.0, 12.0], [0.0, 1.0]))
           gap_close_bias = get_open_road_cruise_bias(personality) * 0.85 * follow_gap_scale * gap_scale * e2e_scale
           cruise_target_bias = max(cruise_target_bias, gap_close_bias)
-      elif lead_active and v_ego < 14.0 and d_rel_lead > 3.2:
+      elif lead_active and v_ego < 14.0 and d_rel_lead > 5.0 and math.isfinite(pitch) and pitch >= -0.02:
         v_lead = float(getattr(lead_one, "vLead", v_ego))
         v_rel = float(getattr(lead_one, "vRel", v_lead - v_ego))
         a_lead = float(getattr(lead_one, "aLeadK", 0.0))
@@ -108,7 +109,7 @@ class AccelBoost:
             excess_scale = float(np.interp(d_rel_lead - (float(desired_follow_dist) + 1.5), [0.0, 6.0], [0.0, 1.0]))
           low_scale = max(pull_scale, excess_scale)
           if low_scale > 0.0:
-            low_bias = get_open_road_cruise_bias(personality) * 0.75 * low_scale * gap_scale * e2e_scale
+            low_bias = get_open_road_cruise_bias(personality) * 0.50 * low_scale * gap_scale * e2e_scale
             cruise_target_bias = max(cruise_target_bias, low_bias)
     self.cruise_bias_filter.x = min(self.cruise_bias_filter.x, cruise_target_bias)
     self.cruise_bias_filter.update(cruise_target_bias)

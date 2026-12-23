@@ -190,7 +190,10 @@ class Controls:
     pid_accel_limits = self.CI.get_pid_accel_limits(self.CP, CS.vEgo, CS.vCruise * CV.KPH_TO_MS)
     t_since_plan = (self.sm.frame - self.sm.recv_frame['longitudinalPlan']) * DT_CTRL
     parallax = carrot_cruise_candidate(self.sm, CS, CC.longActive, time.monotonic(), self.params)
-    accel, aTarget, jerk = self.LoC.update(CC.longActive, CS, long_plan, pid_accel_limits, t_since_plan, self.sm['radarState'], parallax)
+    pitch = float(self.calibrated_pose.orientation.xyz[1]) if self.calibrated_pose is not None else 0.0
+    if not math.isfinite(pitch):
+      pitch = 0.0
+    accel, aTarget, jerk = self.LoC.update(CC.longActive, CS, long_plan, pid_accel_limits, t_since_plan, self.sm['radarState'], parallax, pitch=pitch)
     actuators.parallaxActive = parallax is not None
     actuators.longControlState = self.LoC.long_control_state
     actuators.accel = float(accel)

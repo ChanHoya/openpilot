@@ -61,7 +61,7 @@ def test_long_control_mode_separation_prevents_hyundai_vtarget_braking_spike():
 
   assert loc_carrot.pid._k_p[1][0] == pytest.approx(1.0)
   assert loc_carrot.use_accel_pid is False
-  assert loc_stock.pid._k_p[1][0] == pytest.approx(0.0)
+  assert loc_stock.pid._k_p == ([0.0, 4.0, 9.0], [0.20, 0.10, 0.0])
   assert loc_stock.use_accel_pid is True
 
   cs = NS(

@@ -183,7 +183,7 @@ class StockComfortShaper:
           lead_anticipated = True
 
     # 2) Sudden lead-acquisition / lane-change shock damper (#2b)
-    if lead_status and not is_urgent and target < -0.55 and v_safe > 8.0 and v_lead_safe > 3.0:
+    if lead_status and not is_urgent and pitch_safe >= -0.02 and target < -0.55 and v_safe > 8.0 and v_lead_safe > 3.0:
       if lane_change_active and ttc >= 4.5 and d_gap > 6.0 and a_kin > -0.95 and a_lead_worst > -0.60:
         lc_floor = max(min(a_kin * 1.20 - 0.15, a_coast), -1.25)
         if target < lc_floor:
@@ -209,12 +209,14 @@ class StockComfortShaper:
         shaped = True
 
     # 3) Final-stop comfort flare ("limousine stop", #3c)
+    # Disabled on downhills (pitch < -0.015) and close gaps (d < 5.5m) so braking is never softened unsafely.
     if (lead_status and not fcw and not should_stop and ttc >= 2.5
-        and 0.15 < v_safe < 3.5 and target < -0.18 and pitch_safe < 0.06):
-      grade_w = float(np.interp(pitch_safe, [-0.03, 0.02, 0.06], [1.0, 0.85, 0.0]))
-      stop_ref = float(np.interp(v_safe, [1.5, 2.8], [3.4, 4.2]))
+        and 0.15 < v_safe < 3.5 and target < -0.18
+        and -0.015 <= pitch_safe < 0.04 and d_safe >= 5.5):
+      grade_w = float(np.interp(pitch_safe, [-0.015, 0.0, 0.04], [0.0, 0.85, 0.0]))
+      stop_ref = float(np.interp(v_safe, [1.5, 2.8], [4.5, 5.2]))
       d_stop_margin = d_safe - stop_ref
-      if grade_w > 0.0 and d_stop_margin > 0.4 and v_rel_safe > -2.5:
+      if grade_w > 0.0 and d_stop_margin > 0.5 and v_rel_safe > -2.5:
         a_req_stop = -(v_safe ** 2) / (2.0 * d_stop_margin)
         if a_req_stop > target + 0.08:
           flare_target = max(target, min(a_req_stop - 0.12, -0.18))
@@ -222,10 +224,10 @@ class StockComfortShaper:
           shaped = True
           stop_flared = True
 
-    # 3a) Bumper-only close-creep guard: prevent sliding inside 2.2m behind a stopped lead without abrupt braking
-    if (lead_status and not fcw and d_safe < 2.2 and v_lead_safe < 0.4
-        and 0.10 < v_safe < 1.5 and target > -0.45):
-      target = min(target, -0.45)
+    # 3a) Bumper-only close-creep guard: prevent sliding inside 2.8m behind a stopped lead
+    if (lead_status and not fcw and d_safe < 2.8 and v_lead_safe < 0.4
+        and 0.10 < v_safe < 1.8 and target > -0.60):
+      target = min(target, -0.60)
       shaped = True
 
     # 3b) Gentle uphill departure feedforward (>2.5% uphill only; 0% on flat roads)
@@ -275,6 +277,8 @@ class StockComfortShaper:
           else:
             base_up = float(np.interp(v_kph, [10.0, 30.0, 60.0, 100.0], [1.35, 1.05, 0.80, 0.65]))
           base_up += 0.25 * uh_w * v_uh_fade
+          if pitch_safe < -0.025 and lead_status and d_safe < 30.0:
+            base_up *= float(np.interp(-pitch_safe, [0.025, 0.06], [1.0, 0.70]))
           if self.curve_exit_timer > 0.0:
             exit_cap = float(np.interp(self.curve_exit_timer, [0.0, 1.8], [base_up, 0.60]))
             base_up = min(base_up, exit_cap)
@@ -287,28 +291,31 @@ class StockComfortShaper:
           target = new_t
           shaped = True
       elif target < prev_before:
-        max_down = 0.90 if prev_before > 0.0 else 0.85
-        if lead_status:
-          threat_scale = max(
-            float(np.interp(-v_rel_safe, [1.2, 2.5], [0.0, 1.0])),
-            float(np.interp(-a_kin, [0.40, 0.75], [0.0, 1.0])),
-            float(np.interp(-a_lead_f, [0.85, 1.50], [0.0, 1.0])),
+        # Never delay throttle lift-off or braking in urban traffic (< 45 km/h),
+        # on downhills (pitch < -0.02), behind close/braking leads, or in steep curves.
+        allow_down_smooth = bool(
+          pitch_safe >= -0.02
+          and v_kph >= 45.0
+          and (
+            (far_stable_lead and d_safe >= 65.0 and ttc >= 7.0 and a_lead_worst > -1.0)
+            or (lead_status and self.lead_age < 0.7 and d_gap > 10.0 and ttc >= 5.0
+                and a_kin > -0.85 and a_lead_worst > -0.85)
+            or (not lead_status and curve_decel <= 0.45)
           )
-          brake_need = max(0.0, -a_kin, -target * threat_scale)
-          max_down = max(max_down, float(np.interp(brake_need, [0.45, 0.90, 1.50], [0.85, 1.55, 2.80])))
-          if prev_before > 0.05 and v_rel_safe < -1.0:
-            max_down = max(max_down, float(np.interp(-v_rel_safe, [1.0, 4.0], [1.20, 3.00])))
-        if curve_decel > 0.45:
-          max_down = max(max_down, float(np.interp(curve_decel, [0.45, 0.95, 1.35], [0.95, 1.55, 2.05])))
-        if (prev_before <= 0.05 and lead_status and self.lead_age < 0.7
-            and d_gap > 8.0 and ttc >= 5.0 and a_kin > -0.85 and a_lead_f > -1.0):
-          max_down = min(max_down, 1.20)
-        if far_stable_lead and d_safe >= 65.0 and ttc >= 7.0 and a_lead_worst > -1.0:
-          max_down = min(max_down, 1.15)
-        new_t = max(target, prev_before - max_down * self.dt)
-        if new_t != target:
-          target = new_t
-          shaped = True
+        )
+        if allow_down_smooth:
+          if far_stable_lead and d_safe >= 65.0 and ttc >= 7.0 and a_lead_worst > -1.0:
+            max_down = 1.15
+          elif lead_status and self.lead_age < 0.7 and d_gap > 10.0 and ttc >= 5.0:
+            max_down = 1.20
+          else:
+            max_down = 1.50
+          if prev_before > 0.0:
+            max_down = max(max_down, 3.00)
+          new_t = max(target, prev_before - max_down * self.dt)
+          if new_t != target:
+            target = new_t
+            shaped = True
 
     self.prev_a = float(target)
     return StockShapeResult(

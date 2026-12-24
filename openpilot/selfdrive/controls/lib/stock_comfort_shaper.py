@@ -181,6 +181,40 @@ class StockComfortShaper:
           target = early_lead
           shaped = True
           lead_anticipated = True
+    elif (lead_status and lead_radar and not (blinker_active or lane_change_active)
+          and 10.0 <= v_kph < 25.0 and 5.0 < d_safe < 35.0
+          and a_lead_f < -0.60 and d_headroom < 4.5
+          and (v_rel_safe < -0.45 or (v_rel_safe < -0.15 and a_lead_f < -1.05))):
+      al_w = float(np.clip(np.interp(-a_lead_f, [0.60, 1.50], [0.0, 1.0]), 0.0, 1.0))
+      vr_w = float(np.clip(np.interp(-v_rel_safe, [0.15, 1.80], [0.25, 1.0]), 0.0, 1.0))
+      hr_w = float(np.clip(np.interp(d_headroom, [-4.0, 1.5, 4.5], [1.0, 0.65, 0.0]), 0.0, 1.0))
+      v_w = float(np.clip(np.interp(v_kph, [10.0, 16.0], [0.35, 1.0]), 0.0, 1.0))
+      if al_w * hr_w * v_w > 0.08:
+        antic_low = float(np.clip(
+          -0.20 + 0.55 * (a_lead_f + 0.50) * hr_w * vr_w,
+          -0.85,
+          -0.20,
+        ))
+        early_low = -0.20 * (1.0 - al_w * v_w) + antic_low * (al_w * v_w)
+        if target > early_low:
+          target = early_low
+          shaped = True
+          lead_anticipated = True
+
+    # 1b) Low-speed stopped/very-slow lead early kinematic approach (15..45 km/h)
+    if (lead_status and lead_radar and not (blinker_active or lane_change_active)
+        and 15.0 <= v_kph <= 45.0 and v_lead_safe < 1.0 and v_rel_safe < -3.0
+        and 10.0 < d_safe < 50.0):
+      d_avail = max(4.0, d_safe - stop_dist_safe)
+      a_req_kin = -(v_safe ** 2) / (2.0 * d_avail)
+      dh_extra = float(np.clip((-pitch_safe - 0.02) * 4.0, 0.0, 0.30)) if pitch_safe < -0.02 else 0.0
+      a_early_stop = a_req_kin * 1.15 - dh_extra
+      if a_early_stop < -0.45:
+        a_early_stop = float(np.clip(a_early_stop, -1.35, -0.45))
+        if target > a_early_stop:
+          target = a_early_stop
+          shaped = True
+          lead_anticipated = True
 
     # 2) Sudden lead-acquisition / lane-change shock damper (#2b)
     if lead_status and not is_urgent and pitch_safe >= -0.02 and target < -0.55 and v_safe > 8.0 and v_lead_safe > 3.0:
@@ -209,17 +243,18 @@ class StockComfortShaper:
         shaped = True
 
     # 3) Final-stop comfort flare ("limousine stop", #3c)
-    # Disabled on downhills (pitch < -0.015) and close gaps (d < 5.5m) so braking is never softened unsafely.
+    # Disabled on steep downhills (pitch < -0.035) and close bumper gaps (d < 3.8m) so braking is never softened unsafely.
     if (lead_status and not fcw and not should_stop and ttc >= 2.5
-        and 0.15 < v_safe < 3.5 and target < -0.18
-        and -0.015 <= pitch_safe < 0.04 and d_safe >= 5.5):
-      grade_w = float(np.interp(pitch_safe, [-0.015, 0.0, 0.04], [0.0, 0.85, 0.0]))
-      stop_ref = float(np.interp(v_safe, [1.5, 2.8], [4.5, 5.2]))
+        and 0.35 < v_safe < 3.2 and target < -0.22
+        and -0.035 <= pitch_safe < 0.04 and d_safe >= 3.8):
+      grade_w = float(np.interp(pitch_safe, [-0.035, -0.01, 0.0, 0.04], [0.25, 0.70, 0.85, 0.0]))
+      dh_ref = float(np.clip((-pitch_safe) * 12.0, 0.0, 0.45)) if pitch_safe < 0.0 else 0.0
+      stop_ref = float(np.interp(v_safe, [0.5, 2.5], [3.3, 4.1])) + dh_ref
       d_stop_margin = d_safe - stop_ref
-      if grade_w > 0.0 and d_stop_margin > 0.5 and v_rel_safe > -2.5:
+      if grade_w > 0.0 and d_stop_margin > 0.45 and v_rel_safe > -2.5:
         a_req_stop = -(v_safe ** 2) / (2.0 * d_stop_margin)
         if a_req_stop > target + 0.08:
-          flare_target = max(target, min(a_req_stop - 0.12, -0.18))
+          flare_target = max(target, min(a_req_stop - 0.14, -0.22))
           target = target + grade_w * (flare_target - target)
           shaped = True
           stop_flared = True

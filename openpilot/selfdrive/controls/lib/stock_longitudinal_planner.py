@@ -53,8 +53,10 @@ def stock_should_stop(v_ego: float, a_target: float, *, v_ego_stopping: float = 
     d_rel = float(getattr(radar_lead, "dRel", 999.0))
     v_lead = float(getattr(radar_lead, "vLead", 999.0))
     if math.isfinite(d_rel) and math.isfinite(v_lead):
+      if d_rel <= 2.8 and v_lead < 0.55:
+        return bool(v_ego < 0.65 and a_target < 0.1)
       if d_rel <= 4.8 and v_lead < 0.55:
-        return bool(v_ego < 0.75 and a_target < 0.1)
+        return bool(v_ego < 0.38 and a_target < 0.1)
       return bool(v_ego < 0.30 and v_lead < 0.45 and a_target < 0.1)
   v_stop = float(v_ego_stopping) if math.isfinite(v_ego_stopping) else 0.3
   v_stop = min(max(0.3, v_stop), 0.35)
@@ -384,8 +386,19 @@ class StockLongitudinalPlanner:
       self._cam_cap_age = 0.0
 
     self._cam_cap_age = (self._cam_cap_age + self.dt) if (camera_bump_capped and not reset_state) else 0.0
+    lead_one = sm["radarState"].leadOne
+    lead_closing_or_braking = False
+    if bool(getattr(lead_one, "status", False)):
+      v_lead_pre = float(getattr(lead_one, "vLead", v_ego) or v_ego)
+      v_rel_pre = float(getattr(lead_one, "vRel", v_lead_pre - v_ego) or (v_lead_pre - v_ego))
+      a_lead_pre = float(getattr(lead_one, "aLeadK", 0.0) or 0.0)
+      lead_closing_or_braking = bool(
+        (math.isfinite(v_rel_pre) and v_rel_pre < -0.4)
+        or (math.isfinite(a_lead_pre) and a_lead_pre < -0.6)
+      )
+    need_live_v = bool(self.output_a_target < -0.05 or lead_closing_or_braking)
     self.v_desired_filter.x = max(0.0, float(self.v_desired_filter.update(v_ego)))
-    if self.output_a_target < -0.05 and self.v_desired_filter.x < v_ego - 0.15:
+    if need_live_v and self.v_desired_filter.x < v_ego - 0.15:
       self.v_desired_filter.x = max(self.v_desired_filter.x, v_ego - 0.15)
 
     roll = _read_live_roll(sm)
@@ -401,7 +414,7 @@ class StockLongitudinalPlanner:
     prev_accel_constraint = not (reset_state or bool(cs.standstill))
     self.mpc.set_weights(prev_accel_constraint, personality=personality)
     if self.CP.openpilotLongitudinalControl:
-      v_mpc = max(self.v_desired_filter.x, v_ego) if self.output_a_target < -0.05 else self.v_desired_filter.x
+      v_mpc = max(self.v_desired_filter.x, v_ego) if need_live_v else self.v_desired_filter.x
       self.mpc.set_cur_state(v_mpc, self.output_a_target)
       self.mpc.update(model_v2, sm["radarState"], personality=personality, e2e_accel=output_a_target_e2e_raw, pitch=pitch)
     else:
@@ -427,7 +440,6 @@ class StockLongitudinalPlanner:
       radar_lead=sm["radarState"].leadOne,
     )
 
-    lead_one = sm["radarState"].leadOne
     if camera_bump_capped and not bool(sm["controlsState"].forceDecel):
       self.a_cruise = get_camera_bump_cruise_accel(
         v_cruise, self.v_desired_filter.x, self.a_cruise, self.output_a_target,

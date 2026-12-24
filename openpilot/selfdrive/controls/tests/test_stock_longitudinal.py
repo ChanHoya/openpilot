@@ -251,8 +251,12 @@ def test_stock_should_stop_and_hyundai_ki_anti_creep():
   moving_lead = _fake_radar_lead(status=True, d_rel=3.8, v_lead=1.5)
   far_lead = _fake_radar_lead(status=True, d_rel=6.0, v_lead=0.0)
 
-  # Close stopped lead triggers early stop at <= 0.75 m/s so Hyundai CanfdStopping asserts StopReq=1
-  assert stock_should_stop(0.65, -0.25, v_ego_stopping=0.3, radar_lead=stopped_lead) is True
+  # Close stopped lead delays stop latch to <= 0.38 m/s (avoids 2.5 kph StopReq clunk),
+  # while bumper-close stopped lead (<= 2.8m) still latches early at <= 0.65 m/s.
+  assert stock_should_stop(0.35, -0.25, v_ego_stopping=0.3, radar_lead=stopped_lead) is True
+  assert stock_should_stop(0.65, -0.25, v_ego_stopping=0.3, radar_lead=stopped_lead) is False
+  bumper_stopped_lead = _fake_radar_lead(status=True, d_rel=2.5, v_lead=0.2)
+  assert stock_should_stop(0.60, -0.25, v_ego_stopping=0.3, radar_lead=bumper_stopped_lead) is True
   # Moving lead, positive accel target, or far lead must not trigger early stop
   assert stock_should_stop(0.65, -0.25, v_ego_stopping=0.3, radar_lead=moving_lead) is False
   assert stock_should_stop(0.65, 0.15, v_ego_stopping=0.3, radar_lead=stopped_lead) is False
@@ -261,7 +265,7 @@ def test_stock_should_stop_and_hyundai_ki_anti_creep():
   assert stock_should_stop(0.25, -0.1, v_ego_stopping=0.3, radar_lead=None) is True
   assert stock_should_stop(0.55, -0.1, v_ego_stopping=0.3, radar_lead=None) is False
 
-  # Hyundai OP 1.0 with kiV=[0.0] gets low-speed accel PID gains that fade to 0 before highway speeds
+  # Hyundai OP 1.0 with kiV=[0.0] gets braking-only low-speed integral gains that fade to 0 by 6 m/s
   cp_hyundai = NS(
     brand="hyundai",
     flags=0,
@@ -271,14 +275,14 @@ def test_stock_should_stop_and_hyundai_ki_anti_creep():
     stoppingDecelRate=0.8,
   )
   lc_stock = LongControl(cp_hyundai, stock_longitudinal_mode=True)
-  assert lc_stock.pid._k_p == ([0.0, 4.0, 9.0], [0.20, 0.10, 0.0])
-  assert lc_stock.pid._k_i == ([0.0, 4.0, 8.0, 12.0], [0.55, 0.40, 0.18, 0.0])
+  assert lc_stock.pid._k_p == ([0.0], [0.0])
+  assert lc_stock.pid._k_i == ([0.0, 3.0, 6.0], [0.22, 0.12, 0.0])
   assert lc_stock.pid.k_f == 1.0
 
   # Verify braking positive-integral anti-windup, downhill gravity feedforward, and flat highway pure feedforward
-  def _make_cs(v_ego, a_ego):
+  def _make_cs(v_ego, a_ego, standstill=False):
     return NS(
-      vEgo=v_ego, aEgo=a_ego, brakePressed=False, gasPressed=False,
+      vEgo=v_ego, aEgo=a_ego, brakePressed=False, gasPressed=False, standstill=standstill,
       carrotCruise=0, softHoldActive=0, cruiseState=NS(standstill=False), vCruise=100.0,
     )
 
@@ -309,6 +313,37 @@ def test_stock_should_stop_and_hyundai_ki_anti_creep():
   lc_hw = LongControl(cp_hyundai, stock_longitudinal_mode=True)
   out_hw, _, _ = lc_hw.update(True, _make_cs(16.7, 0.20), _make_plan(-0.80), [-3.5, 2.0], 0.0, empty_rs, pitch=-0.06)
   assert out_hw == pytest.approx(-0.80, abs=1e-6)
+
+  # (a) Standstill launch freezes PID (pure FF, zero windup before wheel-speed unstick spike)
+  lc_launch = LongControl(cp_hyundai, stock_longitudinal_mode=True)
+  out_launch, _, _ = lc_launch.update(True, _make_cs(0.0, 0.0, standstill=True), _make_plan(0.35), [-3.5, 2.0], 0.0, empty_rs)
+  assert out_launch == pytest.approx(0.35, abs=1e-6)
+  assert lc_launch.pid.i == 0.0
+
+  # (b) Brake-to-accel transition clears negative integral immediately (no brake-drag tail)
+  lc_b2a = LongControl(cp_hyundai, stock_longitudinal_mode=True)
+  lc_b2a.pid.i = -0.25
+  out_b2a, _, _ = lc_b2a.update(True, _make_cs(1.5, -0.20), _make_plan(0.10), [-3.5, 2.0], 0.0, empty_rs)
+  assert lc_b2a.pid.i == 0.0
+  assert out_b2a >= 0.10 - 1e-6
+
+  # (c) Speed ceiling (>= 6.0 m/s) clears stale negative integral even during braking
+  lc_ceil = LongControl(cp_hyundai, stock_longitudinal_mode=True)
+  lc_ceil.pid.i = -0.15
+  lc_ceil.update(True, _make_cs(7.0, -0.50), _make_plan(-0.50), [-3.5, 2.0], 0.0, empty_rs)
+  assert lc_ceil.pid.i == 0.0
+
+  # (d) Low-speed flat torque-converter creep braking feedforward
+  lc_creep = LongControl(cp_hyundai, stock_longitudinal_mode=True)
+  out_creep, _, _ = lc_creep.update(True, _make_cs(0.8, -0.40), _make_plan(-0.40), [-3.5, 2.0], 0.0, empty_rs, pitch=0.0)
+  assert out_creep < -0.50
+
+  # (e) Low-speed 5..25 kph shift-deadband accel feedforward without integral windup
+  lc_acc_ff = LongControl(cp_hyundai, stock_longitudinal_mode=True)
+  for _ in range(25):
+    out_acc_ff, _, _ = lc_acc_ff.update(True, _make_cs(2.5, 0.10), _make_plan(0.40), [-3.5, 2.0], 0.0, empty_rs)
+  assert 0.45 <= out_acc_ff <= 0.52
+  assert lc_acc_ff.pid.i == 0.0
 
   # Explicit non-zero KI or non-Hyundai keeps CP KI unchanged
   cp_toyota = NS(
@@ -760,16 +795,21 @@ def test_stock_op10_20261223_blinker_stop_ramp_curve_and_urban_tfollow():
 
   # 4) Speed-aware T_FOLLOW & STOP_DISTANCE balance urban crawl & downhill margin while keeping >= 50 kph unchanged
   from openpilot.selfdrive.controls.lib.stock_long_mpc import get_STOP_DISTANCE
-  assert get_T_FOLLOW(log.LongitudinalPersonality.aggressive, v_ego=3.0) == pytest.approx(1.00)
+  assert get_T_FOLLOW(log.LongitudinalPersonality.aggressive, v_ego=2.0) == pytest.approx(0.95)
   assert get_T_FOLLOW(log.LongitudinalPersonality.aggressive, v_ego=14.0) == pytest.approx(1.05)
-  assert get_STOP_DISTANCE(log.LongitudinalPersonality.aggressive, v_ego=0.0) == pytest.approx(5.4)
+  assert get_T_FOLLOW(log.LongitudinalPersonality.standard, v_ego=2.0) == pytest.approx(1.12)
+  assert get_T_FOLLOW(log.LongitudinalPersonality.standard, v_ego=14.0) == pytest.approx(1.30)
+  assert get_STOP_DISTANCE(log.LongitudinalPersonality.aggressive, v_ego=0.0) == pytest.approx(4.5)
+  assert get_STOP_DISTANCE(log.LongitudinalPersonality.standard, v_ego=0.0) == pytest.approx(4.8)
+  assert get_STOP_DISTANCE(log.LongitudinalPersonality.relaxed, v_ego=0.0) == pytest.approx(5.4)
   assert get_STOP_DISTANCE(log.LongitudinalPersonality.aggressive, v_ego=14.0) == pytest.approx(6.0)
-  assert get_STOP_DISTANCE(log.LongitudinalPersonality.aggressive, v_ego=0.0, pitch=-0.06) > 6.0
+  assert get_STOP_DISTANCE(log.LongitudinalPersonality.aggressive, v_ego=0.0, pitch=-0.06) > 5.0
+  assert get_STOP_DISTANCE(log.LongitudinalPersonality.standard, v_ego=0.0, pitch=-0.06) > 5.3
   assert get_T_FOLLOW(log.LongitudinalPersonality.aggressive) == pytest.approx(1.05)
 
   # 5) stock_should_stop releases departing lead (>= 0.55 m/s) while holding stopped lead
-  assert stock_should_stop(0.65, -0.25, v_ego_stopping=0.3, radar_lead=_fake_radar_lead(status=True, d_rel=3.8, v_lead=0.7)) is False
-  assert stock_should_stop(0.65, -0.25, v_ego_stopping=0.3, radar_lead=_fake_radar_lead(status=True, d_rel=3.8, v_lead=0.2)) is True
+  assert stock_should_stop(0.35, -0.25, v_ego_stopping=0.3, radar_lead=_fake_radar_lead(status=True, d_rel=3.8, v_lead=0.7)) is False
+  assert stock_should_stop(0.35, -0.25, v_ego_stopping=0.3, radar_lead=_fake_radar_lead(status=True, d_rel=3.8, v_lead=0.2)) is True
 
   # 6) Steep curve (3.3 m/s^2) onset ramps decisively within 0.75s
   cs = CurveSpeed(dt=0.05)
@@ -884,10 +924,59 @@ def test_stock_comfort_shaper_no_urban_downhill_brake_lag_or_downhill_flare():
   assert r_no_flare.stop_flared is False
   assert r_no_flare.a_target == pytest.approx(-0.90)
 
-  # 4) Close flat gap (d=5.0m < 5.5m): limousine flare disabled
+  # 4) Close bumper gap (d=3.4m < 3.8m): limousine flare disabled
   sh.reset(-0.90)
   r_close_no_flare = sh.shape(
     a_raw=-0.90, v_ego=1.5, pitch=0.0,
-    lead_status=True, lead_radar=True, d_rel=5.0, v_rel=-0.5, v_lead=1.0, a_lead=0.0,
+    lead_status=True, lead_radar=True, d_rel=3.4, v_rel=-0.5, v_lead=1.0, a_lead=0.0,
   )
   assert r_close_no_flare.stop_flared is False
+
+
+def test_stock_op10_20261224_low_speed_lead_anticipation_limo_flare_and_vmpc():
+  from openpilot.selfdrive.controls.lib.stock_comfort_shaper import StockComfortShaper
+
+  # 1) Low-speed (18 kph) lead-decel anticipation pulls a_raw=0.0 below -0.25
+  sh_low = StockComfortShaper(dt=0.05)
+  for _ in range(12):
+    r_low = sh_low.shape(
+      a_raw=0.0, v_ego=18.0 / 3.6, lead_status=True, lead_radar=True,
+      d_rel=12.0, v_rel=-0.8, v_lead=18.0 / 3.6 - 0.8, a_lead=-1.4, t_follow=1.15, stop_dist=5.0,
+    )
+  assert r_low.lead_anticipated is True
+  assert r_low.a_target < -0.25
+
+  # 2) Stopped-lead early kinematic approach (35 kph, v_lead=0.2, v_rel=-9.5, d=42m) pulls a_raw=0.20 below -0.50
+  sh_kin = StockComfortShaper(dt=0.05)
+  for _ in range(25):
+    r_kin = sh_kin.shape(
+      a_raw=0.20, v_ego=35.0 / 3.6, lead_status=True, lead_radar=True,
+      d_rel=42.0, v_rel=-9.5, v_lead=0.2, a_lead=0.0, t_follow=1.25, stop_dist=5.5,
+    )
+  assert r_kin.lead_anticipated is True
+  assert r_kin.a_target < -0.50
+
+  # 3) Real stop-distance limousine flare (d=4.6m, v=1.2 m/s, pitch=0.0, a_raw=-0.95)
+  sh_flr = StockComfortShaper(dt=0.05)
+  sh_flr.reset(-0.95)
+  r_flr = sh_flr.shape(
+    a_raw=-0.95, v_ego=1.2, pitch=0.0, lead_status=True, lead_radar=True,
+    d_rel=4.6, v_rel=-0.6, v_lead=0.6, a_lead=0.0,
+  )
+  assert r_flr.stop_flared is True
+  assert r_flr.a_target > -0.95
+
+  # 4) Planner uses live v_ego for MPC when output_a_target > 0.0 and lead is closing/braking
+  solver = FakeAcadosSolver()
+  mpc = StockLongitudinalMpc(solver=solver)
+  cp = car.CarParams.new_message(openpilotLongitudinalControl=True, longitudinalActuatorDelay=0.15)
+  planner = StockLongitudinalPlanner(cp, init_v=0.0, mpc=mpc, params=NS(get_int=lambda _k: 120))
+  planner.v_desired_filter.x = 2.0
+  planner.output_a_target = 0.40
+  sm_closing = _make_sm(
+    v_ego=5.0, a_ego=0.30, v_cruise=60.0,
+    lead0=NS(status=True, radar=True, yRel=0.0, dRel=15.0, vLead=3.5, vRel=-1.5, aLeadK=0.0, aLeadTau=1.5, modelProb=0.9),
+    model_v2=_fake_model_v2(v_x=5.0, action_accel=0.2),
+  )
+  planner.update(sm_closing)
+  assert planner.mpc.x0[1] >= 5.0 - 1e-6

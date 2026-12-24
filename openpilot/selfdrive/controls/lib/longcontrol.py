@@ -86,6 +86,7 @@ class LongControl:
 
     ray_pedal_control = is_ray_pedal_control(CP)
     self.hyundai_fixed_longitudinal_tuning = CP.brand == "hyundai" and not ray_pedal_control
+    self._stock_hyundai_low_speed_assist = False
     if self.stock_longitudinal_mode:
       self._apply_stock_10_longitudinal_tuning()
     elif self.hyundai_fixed_longitudinal_tuning:
@@ -105,9 +106,11 @@ class LongControl:
     ki_bp = list(self.CP.longitudinalTuning.kiBP)
     ki_v = list(self.CP.longitudinalTuning.kiV)
     if self.CP.brand == "hyundai" and (not ki_v or max(abs(float(v)) for v in ki_v) < 1e-6):
-      self.pid._k_p = ([0.0, 4.0, 9.0], [0.20, 0.10, 0.0])
-      self.pid._k_i = ([0.0, 4.0, 8.0, 12.0], [0.55, 0.40, 0.18, 0.0])
+      self._stock_hyundai_low_speed_assist = True
+      self.pid._k_p = ([0.0], [0.0])
+      self.pid._k_i = ([0.0, 3.0, 6.0], [0.22, 0.12, 0.0])
     else:
+      self._stock_hyundai_low_speed_assist = False
       self.pid._k_p = ([0.0], [0.0])
       self.pid._k_i = (ki_bp, ki_v)
     self.pid.k_f = 1.0
@@ -240,20 +243,46 @@ class LongControl:
       else:
         error = v_target_now - CS.vEgo
       previous_integral = self.pid.i
-      if self.stock_longitudinal_mode and self.use_accel_pid:
-        # Prevent prior hard-brake overshoot from keeping a positive integral during braking.
-        if a_target_ff < -0.15 and self.pid.i > 0.0:
+      if self.stock_longitudinal_mode and self.use_accel_pid and self._stock_hyundai_low_speed_assist:
+        v_ego = float(CS.vEgo)
+        standstill = bool(getattr(CS, "standstill", False))
+        # Bidirectional anti-windup and speed-ceiling reset so low-speed integral
+        # never drags into acceleration or leaks into >= 21.6 km/h cruising.
+        if v_ego >= 6.0:
           self.pid.i = 0.0
-        # Physical downhill gravity feedforward during low-speed Hyundai braking.
-        dh_ff = 0.0
-        if (self.CP.brand == "hyundai" and math.isfinite(pitch)
-            and pitch < -0.02 and a_target_ff < -0.05 and CS.vEgo < 15.0):
-          v_fade = float(np.clip(np.interp(CS.vEgo, [10.0, 15.0], [1.0, 0.0]), 0.0, 1.0))
+        if a_target_ff < -0.10 and self.pid.i > 0.0:
+          self.pid.i = 0.0
+        elif a_target_ff >= -0.05 and self.pid.i < 0.0:
+          self.pid.i = 0.0
+
+        if (standstill or v_ego < 0.45) and a_target_ff >= -0.05:
+          # Standstill / wheel-speed deadzone (0..0.8 kph unstick spike): pure FF.
+          self.pid.reset()
+          output_accel = a_target_ff
+        elif a_target_ff >= -0.05:
+          # Low-speed acceleration: avoid integral windup across ~0.7s powertrain lag;
+          # compensate 5..30 kph shift deadband with a gentle lag-free feedforward.
+          self.pid.reset()
+          acc_ff = 0.0
+          if v_ego < 9.0 and a_target_ff > 0.12:
+            v_acc_w = float(np.clip(np.interp(v_ego, [1.2, 2.2, 5.0, 9.0], [0.0, 1.0, 0.75, 0.0]), 0.0, 1.0))
+            a_acc_w = float(np.clip(np.interp(a_target_ff, [0.12, 0.35], [0.0, 1.0]), 0.0, 1.0))
+            acc_ff = 0.10 * v_acc_w * a_acc_w
+          output_accel = a_target_ff + acc_ff
+        else:
+          # Low-speed braking: lag-free torque-converter creep + downhill gravity FF,
+          # with mild braking-only ki below 6 m/s (21.6 km/h).
           brk_fade = float(np.clip(np.interp(-a_target_ff, [0.05, 0.25], [0.0, 1.0]), 0.0, 1.0))
-          dh_ff = float(np.clip((pitch + 0.015) * 6.5, -0.50, 0.0)) * v_fade * brk_fade
-        output_accel = self.pid.update(error, speed=CS.vEgo, feedforward=a_target_ff + dh_ff)
-        if a_target_ff < -0.25 and self.pid.i > 0.0:
-          self.pid.i = 0.0
+          if self.pid.i < -0.35 * brk_fade:
+            self.pid.i = -0.35 * brk_fade
+          creep_ff = -float(np.clip(np.interp(v_ego, [0.0, 1.4, 3.4], [0.18, 0.11, 0.0]), 0.0, 0.18)) * brk_fade
+          dh_ff = 0.0
+          if math.isfinite(pitch) and pitch < -0.02 and v_ego < 15.0:
+            v_fade = float(np.clip(np.interp(v_ego, [10.0, 15.0], [1.0, 0.0]), 0.0, 1.0))
+            dh_ff = float(np.clip((pitch + 0.015) * 7.5, -0.60, 0.0)) * v_fade * brk_fade
+          output_accel = self.pid.update(error, speed=v_ego, feedforward=a_target_ff + creep_ff + dh_ff)
+          if a_target_ff < -0.20 and self.pid.i > 0.0:
+            self.pid.i = 0.0
       else:
         output_accel = self.pid.update(error, speed=CS.vEgo, feedforward=a_target_ff)
       if relief > 0.0 and output_accel < 0.0:

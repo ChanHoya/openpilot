@@ -924,13 +924,13 @@ class ViewVrScene:
 
   def _draw_speed_camera_sign(self, rect: rl.Rectangle, path: np.ndarray, ground_z: float,
                               limit_kph: int, cam_dist: float, overspeed: bool, is_night: bool,
-                              min_cx: float | None = None) -> None:
+                              max_cx: float | None = None) -> None:
     if limit_kph <= 0 or not (0.5 <= cam_dist <= 500.0):
       self._last_speed_cam_sign = None
       return
 
     d_proj = float(min(cam_dist, min(120.0, float(path[-1, 0]))))
-    sy = float(np.interp(d_proj, path[:, 0], path[:, 1])) + 2.6
+    sy = float(np.interp(d_proj, path[:, 0], path[:, 1])) - 2.6
     sz = float(np.interp(d_proj, path[:, 0], path[:, 2])) + ground_z - 7.4
     p_over = self.camera.project_point(d_proj, sy, sz)
 
@@ -943,10 +943,14 @@ class ViewVrScene:
       cx = float(p_over[0])
       cy = float(p_over[1])
     else:
-      cx = float(rect.x + rect.width * 0.56)
+      cx = float(rect.x + rect.width * 0.36)
       cy = float(rect.y + rect.height * 0.22)
-    left_lim = max(rect.x + rect.width * 0.18, min_cx) if min_cx is not None else (rect.x + rect.width * 0.18)
-    cx = float(np.clip(cx, left_lim, rect.x + rect.width * 0.86))
+    left_lim = rect.x + max(rect.width * 0.20, sign_r + 24.0)
+    right_default = rect.x + rect.width * 0.44
+    right_lim = min(right_default, max_cx - sign_r * 0.5) if max_cx is not None else right_default
+    if right_lim < left_lim:
+      right_lim = left_lim
+    cx = float(np.clip(cx, left_lim, right_lim))
     cy_max = max(rect.y + sign_r + 12.0, rect.y + rect.height * 0.27)
     cy = float(np.clip(cy, rect.y + sign_r + 10.0, cy_max))
 
@@ -1214,13 +1218,13 @@ class ViewVrScene:
     self._draw_ego_vehicle(car_state, ground_z, is_night, dt, now_t)
 
     # 9. Approaching Overhead 4-Lamp Traffic Light & Speed Camera Sign
-    min_cam_cx = None
+    max_cam_cx = None
     if tl_draw_params is not None:
       tl_cx, tl_cy, tl_w = tl_draw_params
       view_3d_draw.draw_overhead_traffic_light_4lamp(tl_cx, tl_cy, tl_w, tl_lamp, tl_dist, tl_remain, is_night)
       self._last_tl_overhead = (tl_lamp, float(tl_dist), int(tl_remain))
-      min_cam_cx = tl_cx + tl_w * 0.5 + 48.0
-    self._draw_speed_camera_sign(rect, path, ground_z, cam_limit, cam_dist, overspeed, is_night, min_cx=min_cam_cx)
+      max_cam_cx = tl_cx - tl_w * 0.5 - 48.0
+    self._draw_speed_camera_sign(rect, path, ground_z, cam_limit, cam_dist, overspeed, is_night, max_cx=max_cam_cx)
 
     # 10. Traffic Light Badge fallback only when overhead 4-lamp was not drawn
     if tl_draw_params is None:

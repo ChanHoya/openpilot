@@ -49,12 +49,13 @@ class StockComfortShaper:
     self._prev_d_rel = 1e3
     self.curve_exit_timer = 0.0
 
-  def reset(self, init_a: float = 0.0) -> None:
+  def reset(self, init_a: float = 0.0, *, clear_lead: bool = True) -> None:
     self.prev_a = _safe_float(init_a, 0.0)
-    self.a_lead_filt.x = 0.0
-    self.lead_age = 0.0
-    self._prev_d_rel = 1e3
     self.curve_exit_timer = 0.0
+    if clear_lead:
+      self.a_lead_filt.x = 0.0
+      self.lead_age = 0.0
+      self._prev_d_rel = 1e3
 
   def update_lead_filter(self, lead_status: bool, a_lead: float, d_rel: float) -> None:
     if lead_status:
@@ -85,12 +86,14 @@ class StockComfortShaper:
     v_rel: float = 0.0,
     v_lead: float = 0.0,
     a_lead: float = 0.0,
+    lead_model_prob: float = 0.0,
     t_follow: float = 1.45,
     stop_dist: float = 6.0,
     curve_offset: float = 0.0,
     should_stop: bool = False,
     fcw: bool = False,
     reset_state: bool = False,
+    preserve_lead_on_reset: bool = False,
     soft_hold_active: bool = False,
     blinker_active: bool = False,
     lane_change_active: bool = False,
@@ -98,7 +101,12 @@ class StockComfortShaper:
     a_in = _safe_float(a_raw, 0.0)
     if reset_state or soft_hold_active:
       out = min(a_in, 0.0) if soft_hold_active else a_in
-      self.reset(out)
+      if preserve_lead_on_reset and not soft_hold_active:
+        d_reset = max(0.0, _safe_float(d_rel, 1e3)) if lead_status else 1e3
+        self.update_lead_filter(lead_status, _safe_float(a_lead, 0.0), d_reset)
+        self.reset(out, clear_lead=False)
+      else:
+        self.reset(out, clear_lead=True)
       return StockShapeResult(a_target=out, a_raw=a_in, shaped=(out != a_in))
 
     v_safe = max(0.0, _safe_float(v_ego, 0.0))
@@ -201,7 +209,7 @@ class StockComfortShaper:
           shaped = True
           lead_anticipated = True
 
-    # 1b) Low-speed stopped/very-slow lead early kinematic approach (15..45 km/h)
+    # 1b) Low-speed stopped/very-slow lead early kinematic approach (15..45 km/h radar, 18..50 km/h high-prob vision)
     if (lead_status and lead_radar and not (blinker_active or lane_change_active)
         and 15.0 <= v_kph <= 45.0 and v_lead_safe < 1.0 and v_rel_safe < -3.0
         and 10.0 < d_safe < 50.0):
@@ -215,6 +223,29 @@ class StockComfortShaper:
           target = a_early_stop
           shaped = True
           lead_anticipated = True
+    elif (lead_status and not lead_radar and _safe_float(lead_model_prob, 0.0) >= 0.75
+          and not (blinker_active or lane_change_active)
+          and 18.0 <= v_kph <= 50.0 and v_lead_safe < 2.5 and v_rel_safe < -4.0
+          and 15.0 < d_safe < 62.0):
+      d_avail = max(6.0, d_safe - stop_dist_safe)
+      a_req_vis = -(v_rel_safe ** 2) / (2.0 * d_avail) * 0.90
+      dh_extra = float(np.clip((-pitch_safe - 0.02) * 3.5, 0.0, 0.25)) if pitch_safe < -0.02 else 0.0
+      a_early_vis = a_req_vis - dh_extra
+      if a_early_vis < -0.45:
+        a_early_vis = float(np.clip(a_early_vis, -1.10, -0.45))
+        if target > a_early_vis:
+          target = a_early_vis
+          shaped = True
+          lead_anticipated = True
+
+    # 1c) Close low-speed lead closing guard (prevents premature coasting at d=4.2..10.5m)
+    if (lead_status and lead_radar and not (blinker_active or lane_change_active)
+        and 4.0 <= v_kph <= 22.0 and 4.2 < d_safe < 10.5 and v_rel_safe < -0.55 and d_gap < 4.5):
+      a_close_floor = float(np.clip(a_kin * 1.05 - 0.12, -1.20, -0.35))
+      if target > a_close_floor:
+        target = a_close_floor
+        shaped = True
+        lead_anticipated = True
 
     # 2) Sudden lead-acquisition / lane-change shock damper (#2b)
     if lead_status and not is_urgent and pitch_safe >= -0.02 and target < -0.55 and v_safe > 8.0 and v_lead_safe > 3.0:
@@ -223,7 +254,8 @@ class StockComfortShaper:
         if target < lc_floor:
           target = lc_floor
           shaped = True
-      if self.lead_age < 0.7 and d_gap > 8.0 and ttc >= 5.0 and a_kin > -0.85 and a_lead_f > -1.0 and v_rel_safe > -5.5:
+      if (self.lead_age < 0.7 and d_gap > 8.0 and ttc >= 5.0 and a_kin > -0.85
+          and a_lead_worst > -0.80 and v_rel_safe > -2.2 and a_in > -0.90):
         acq_floor = max(min(a_kin * 1.25 - 0.20, a_coast), -1.25)
         if target < acq_floor:
           target = acq_floor
@@ -243,18 +275,18 @@ class StockComfortShaper:
         shaped = True
 
     # 3) Final-stop comfort flare ("limousine stop", #3c)
-    # Disabled on steep downhills (pitch < -0.035) and close bumper gaps (d < 3.8m) so braking is never softened unsafely.
+    # Disabled on steep downhills (pitch < -0.035) and close bumper gaps (d < 3.4m) so braking is never softened unsafely.
     if (lead_status and not fcw and not should_stop and ttc >= 2.5
-        and 0.35 < v_safe < 3.2 and target < -0.22
-        and -0.035 <= pitch_safe < 0.04 and d_safe >= 3.8):
-      grade_w = float(np.interp(pitch_safe, [-0.035, -0.01, 0.0, 0.04], [0.25, 0.70, 0.85, 0.0]))
+        and 0.18 < v_safe < 3.2 and target < -0.18
+        and -0.035 <= pitch_safe < 0.055 and d_safe >= 3.4):
+      grade_w = float(np.interp(pitch_safe, [-0.035, -0.01, 0.0, 0.03, 0.055], [0.25, 0.70, 0.85, 0.55, 0.0]))
       dh_ref = float(np.clip((-pitch_safe) * 12.0, 0.0, 0.45)) if pitch_safe < 0.0 else 0.0
-      stop_ref = float(np.interp(v_safe, [0.5, 2.5], [3.3, 4.1])) + dh_ref
+      stop_ref = float(np.interp(v_safe, [0.3, 2.5], [3.1, 4.0])) + dh_ref
       d_stop_margin = d_safe - stop_ref
       if grade_w > 0.0 and d_stop_margin > 0.45 and v_rel_safe > -2.5:
         a_req_stop = -(v_safe ** 2) / (2.0 * d_stop_margin)
         if a_req_stop > target + 0.08:
-          flare_target = max(target, min(a_req_stop - 0.14, -0.22))
+          flare_target = max(target, min(a_req_stop - 0.12, -0.18))
           target = target + grade_w * (flare_target - target)
           shaped = True
           stop_flared = True
@@ -275,9 +307,9 @@ class StockComfortShaper:
         target += 0.22 * uh_w * v_uh_fade
         shaped = True
 
-    # 4) Low-speed traffic creep accel cap
+    # 4) Low-speed traffic creep accel cap (trim 1st-gear surge, open 12..35 kph shift band)
     if not fcw and not should_stop and lead_status and d_safe < 36.0 and v_kph < 45.0 and target > 0.0:
-      cap = float(np.interp(v_kph, [0.0, 12.0, 25.0, 38.0, 48.0], [1.18, 1.14, 1.06, 1.02, 1.35]))
+      cap = float(np.interp(v_kph, [0.0, 6.0, 12.0, 22.0, 35.0, 48.0], [1.05, 1.15, 1.38, 1.42, 1.38, 1.45]))
       w_d = float(np.clip(np.interp(d_safe, [24.0, 36.0], [1.0, 0.0]), 0.0, 1.0))
       w_v = float(np.clip(np.interp(v_kph, [35.0, 45.0], [1.0, 0.0]), 0.0, 1.0))
       eff_w = w_d * w_v

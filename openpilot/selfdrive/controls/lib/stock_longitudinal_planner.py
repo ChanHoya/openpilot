@@ -22,6 +22,7 @@ from openpilot.selfdrive.controls.lib.stock_accel_boost import AccelBoost
 from openpilot.selfdrive.controls.lib.stock_comfort_shaper import StockComfortShaper
 from openpilot.selfdrive.controls.lib.stock_curve_speed import CurveSpeed
 from openpilot.selfdrive.controls.lib.stock_long_mpc import LongitudinalPlanSource, StockLongitudinalMpc
+from openpilot.selfdrive.controls.lib.stock_traffic_stop import StockTrafficStopController
 from openpilot.selfdrive.modeld.constants import ModelConstants
 
 J_CRUISE_VALS = [1.6, 1.2, 0.8, 0.6]
@@ -48,18 +49,18 @@ CAMERA_BUMP_DESIRED_SOURCES = frozenset({
 RAMP_DESIRED_SOURCES = frozenset({"hda_ramp"})
 
 
-def stock_should_stop(v_ego: float, a_target: float, *, v_ego_stopping: float = 0.3, radar_lead=None) -> bool:
+def stock_should_stop(v_ego: float, a_target: float, *, v_ego_stopping: float = 0.24, radar_lead=None) -> bool:
   if radar_lead is not None and bool(getattr(radar_lead, "status", False)):
     d_rel = float(getattr(radar_lead, "dRel", 999.0))
     v_lead = float(getattr(radar_lead, "vLead", 999.0))
     if math.isfinite(d_rel) and math.isfinite(v_lead):
       if d_rel <= 2.8 and v_lead < 0.55:
-        return bool(v_ego < 0.65 and a_target < 0.1)
-      if d_rel <= 4.8 and v_lead < 0.55:
-        return bool(v_ego < 0.38 and a_target < 0.1)
-      return bool(v_ego < 0.30 and v_lead < 0.45 and a_target < 0.1)
-  v_stop = float(v_ego_stopping) if math.isfinite(v_ego_stopping) else 0.3
-  v_stop = min(max(0.3, v_stop), 0.35)
+        return bool(v_ego < 0.90 and a_target < 0.1)
+      if v_lead < 0.55:
+        return bool(v_ego < 0.24 and a_target < 0.1)
+      return False
+  v_stop = float(v_ego_stopping) if math.isfinite(v_ego_stopping) else 0.24
+  v_stop = min(max(0.24, v_stop), 0.26)
   return bool(v_ego < v_stop and a_target < 0.1)
 
 
@@ -148,6 +149,34 @@ def _read_camera_bump_decel_rate(params: Params | None) -> float:
   if raw <= 0:
     return DEFAULT_CAMERA_BUMP_DECEL_RATE
   return float(np.clip(raw * 0.01, 0.8, 2.0))
+
+
+def _read_traffic_light_detect_mode(params: Params | None) -> int:
+  try:
+    raw = int(params.get_int("TrafficLightDetectMode")) if params is not None else 0
+  except Exception:
+    return 0
+  return raw if raw in (0, 1, 2) else 0
+
+
+def _read_traffic_stop_distance_adjust(params: Params | None, *, detect_mode: int = 0) -> float:
+  if detect_mode not in (1, 2):
+    return 0.0
+  try:
+    raw = int(params.get_int("TrafficStopDistanceAdjust")) if params is not None else 0
+  except Exception:
+    return 0.0
+  if abs(raw) > 600:
+    return 0.0
+  return float(np.clip(raw * 0.01, -4.0, 6.0))
+
+
+def _read_signal_assist_mode(params: Params | None) -> int:
+  try:
+    raw = int(params.get_int("SignalAssistMode")) if params is not None else 0
+  except Exception:
+    return 0
+  return raw if raw in (0, 1, 2) else 0
 
 
 def _read_live_roll(sm) -> float:
@@ -289,9 +318,11 @@ class StockTrafficStateObserver:
     return self.state
 
 
-def _map_xstate(source, should_stop: bool) -> int:
+def _map_xstate(source, should_stop: bool, override: int | None = None) -> int:
   if source in (LongitudinalPlanSource.lead0, LongitudinalPlanSource.lead1, "lead0", "lead1"):
     return 0  # XState.lead
+  if override is not None:
+    return int(override)
   if should_stop:
     return 3  # XState.e2eStop
   if source in (LongitudinalPlanSource.e2e, "e2e"):
@@ -303,7 +334,8 @@ class StockLongitudinalPlanner:
   """openpilot 1.0 official LongitudinalPlanner + Korean speed camera/bump cap."""
 
   def __init__(self, CP, init_v: float = 0.0, init_a: float = 0.0, dt: float = DT_MDL,
-               mpc: StockLongitudinalMpc | None = None, params: Params | None = None):
+               mpc: StockLongitudinalMpc | None = None, params: Params | None = None,
+               traffic_stop: StockTrafficStopController | None = None):
     self.CP = CP
     self.dt = float(dt)
     self.mpc = mpc if mpc is not None else StockLongitudinalMpc(dt=dt)
@@ -312,6 +344,11 @@ class StockLongitudinalPlanner:
     self.curve_speed = CurveSpeed(dt=dt)
     self.comfort_shaper = StockComfortShaper(dt=dt)
     self.traffic_observer = StockTrafficStateObserver(dt=dt)
+    self.traffic_stop = (
+      traffic_stop
+      if traffic_stop is not None
+      else StockTrafficStopController(dt=dt, enable_signal_runtime=(params is None))
+    )
 
     self.v_desired_filter = FirstOrderFilter(init_v, 2.0, self.dt)
     self.a_cruise = float(init_a)
@@ -325,10 +362,17 @@ class StockLongitudinalPlanner:
     self.camera_bump_capped = False
     self.camera_bump_source = ""
     self._cam_cap_age = 0.0
+    self._traffic_state_out = 0
+    self._traffic_x_state_override: int | None = None
 
     self._params = params if params is not None else Params()
     self._camera_bump_decel_rate = _read_camera_bump_decel_rate(self._params)
     self._allow_hda_ramp = _read_allow_hda_ramp(self._params)
+    self._traffic_light_detect_mode = _read_traffic_light_detect_mode(self._params)
+    self._traffic_stop_distance_adjust = _read_traffic_stop_distance_adjust(
+      self._params, detect_mode=self._traffic_light_detect_mode,
+    )
+    self._signal_assist_mode = _read_signal_assist_mode(self._params)
     self._param_refresh_t = 0.0
 
     self.v_desired_trajectory = np.zeros(CONTROL_N)
@@ -341,6 +385,11 @@ class StockLongitudinalPlanner:
       self._param_refresh_t = 0.0
       self._camera_bump_decel_rate = _read_camera_bump_decel_rate(self._params)
       self._allow_hda_ramp = _read_allow_hda_ramp(self._params)
+      self._traffic_light_detect_mode = _read_traffic_light_detect_mode(self._params)
+      self._traffic_stop_distance_adjust = _read_traffic_stop_distance_adjust(
+        self._params, detect_mode=self._traffic_light_detect_mode,
+      )
+      self._signal_assist_mode = _read_signal_assist_mode(self._params)
 
     cs = sm["carState"]
     v_ego = float(cs.vEgo)
@@ -369,6 +418,7 @@ class StockLongitudinalPlanner:
     elif camera_bump_capped:
       a_cruise_min = -self._camera_bump_decel_rate
 
+    disengaged = (not bool(sm["selfdriveState"].enabled)) or (not v_cruise_initialized)
     long_control_off = sm["controlsState"].longControlState == LongCtrlState.off
     soft_hold_active = int(getattr(cs, "softHoldActive", 0) or 0) > 0
     reset_state = long_control_off if self.CP.openpilotLongitudinalControl else not bool(sm["selfdriveState"].enabled)
@@ -381,7 +431,7 @@ class StockLongitudinalPlanner:
       self.a_cruise = self.output_a_target
       self.accel_boost.reset()
       self.curve_speed.reset()
-      self.comfort_shaper.reset(self.output_a_target)
+      self.comfort_shaper.reset(self.output_a_target, clear_lead=(disengaged or soft_hold_active))
       self.traffic_observer.reset()
       self._cam_cap_age = 0.0
 
@@ -449,6 +499,53 @@ class StockLongitudinalPlanner:
       self.a_cruise = get_cruise_accel(v_cruise, self.v_desired_filter.x, self.a_cruise, self.output_a_target, self.dt, a_cruise_min)
     cruise_should_stop = stock_should_stop(v_ego, self.a_cruise, v_ego_stopping=v_ego_stopping, radar_lead=lead_one)
 
+    lead_status = bool(getattr(lead_one, "status", False))
+    lead_radar = bool(getattr(lead_one, "radar", True))
+    d_rel = float(getattr(lead_one, "dRel", 1e3) or 1e3) if lead_status else 1e3
+    v_lead = float(getattr(lead_one, "vLead", 0.0) or 0.0) if lead_status else 0.0
+    v_rel = float(getattr(lead_one, "vRel", v_lead - v_ego) or (v_lead - v_ego)) if lead_status else 0.0
+    a_lead = float(getattr(lead_one, "aLeadK", 0.0) or 0.0) if lead_status else 0.0
+    lead_model_prob = float(getattr(lead_one, "modelProb", 0.0) or 0.0) if lead_status else 0.0
+    lat_accel = abs(current_curvature) * (v_ego ** 2)
+    carrot_man = None
+    try:
+      carrot_man = get_carrot_man(sm)
+    except Exception:
+      carrot_man = None
+    desired_source = str(getattr(carrot_man, "desiredSource", "") or "").strip() if carrot_man is not None else ""
+    desired_speed_kph = float(getattr(carrot_man, "desiredSpeed", 0.0) or 0.0) if carrot_man is not None else 0.0
+
+    traffic_dec = self.traffic_stop.update(
+      sm=sm,
+      v_ego=v_ego,
+      a_ego=float(cs.aEgo),
+      pitch=pitch,
+      steering_angle_deg=float(getattr(cs, "steeringAngleDeg", 0.0) or 0.0),
+      v_cruise=v_cruise,
+      e2e_accel=float(model_v2.action.desiredAcceleration),
+      e2e_should_stop=output_should_stop_e2e,
+      lead_status=lead_status,
+      d_rel=d_rel,
+      v_lead=v_lead,
+      left_blinker=bool(getattr(cs, "leftBlinker", False)),
+      atc_turn_left=bool(carrot_man is not None and str(getattr(carrot_man, "atcType", "") or "") in ("turn left", "atc left")),
+      camera_bump_capped=camera_bump_capped,
+      curve_offset=curve_offset,
+      lat_accel=lat_accel,
+      reset_state=reset_state,
+      disengaged=disengaged,
+      gas_pressed=bool(getattr(cs, "gasPressed", False)),
+      brake_pressed=bool(getattr(cs, "brakePressed", False)),
+      standstill=bool(getattr(cs, "standstill", False)),
+      soft_hold_active=soft_hold_active,
+      traffic_light_detect_mode=self._traffic_light_detect_mode,
+      stop_distance_adjust_m=self._traffic_stop_distance_adjust,
+      signal_assist_mode=self._signal_assist_mode,
+      desired_source=desired_source,
+      desired_speed_kph=desired_speed_kph,
+      prev_output_a=a_prev,
+    )
+
     camera_bump_suppress_boost = bool(camera_bump_capped and (v_ego >= v_cruise - 2.5))
     output_a_target_e2e = self.accel_boost.update(
       sm,
@@ -456,29 +553,80 @@ class StockLongitudinalPlanner:
       curve_offset,
       camera_bump_capped=camera_bump_suppress_boost,
       v_cruise=v_cruise,
-      should_stop_e2e=output_should_stop_e2e,
+      should_stop_e2e=(output_should_stop_e2e or traffic_dec.suppress_accel_boost),
       desired_follow_dist=float(self.mpc.desired_distance),
       pitch=pitch,
+    )
+
+    # Low-speed receding-lead E2E timid-hold floor (prevents stalling when lead pulls away)
+    if (
+      v_ego < 2.5
+      and lead_status
+      and d_rel > 5.0
+      and v_lead > 1.0
+      and v_rel > 0.6
+      and a_lead >= -0.3
+      and not output_should_stop_e2e
+      and not traffic_dec.suppress_accel_boost
+      and not camera_bump_capped
+      and curve_offset >= -0.05
+    ):
+      recede_floor = min(output_a_target_mpc, 0.35)
+      if output_a_target_e2e < recede_floor:
+        output_a_target_e2e = max(output_a_target_e2e, recede_floor)
+
+    # Low-speed close-behind-radar-lead E2E premature-stop guard: prevent Scarab e2e
+    # from halting 4.6..7.7m short of a stopped/crawling confirmed radar lead while
+    # preserving hard E2E braking (raw <= -1.0), traffic-light stops, and MPC stopping.
+    stop_dist_mpc = float(getattr(self.mpc, "stop_distance", 4.0) or 4.0)
+    close_radar_creep_gap = bool(
+      v_ego < 3.5
+      and lead_status
+      and lead_radar
+      and v_lead < 1.0
+      and (stop_dist_mpc + 0.4) < d_rel < 12.0
+      and not camera_bump_capped
+      and curve_offset >= -0.05
+      and traffic_dec.a_cap is None
+      and not traffic_dec.force_should_stop
+      and output_a_target_e2e_raw > -1.0
+    )
+    e2e_gap_hold_suppress = False
+    if close_radar_creep_gap:
+      w_gap = float(np.interp(d_rel, [stop_dist_mpc + 0.4, stop_dist_mpc + 1.2], [0.0, 1.0]))
+      creep_lead_floor = min(output_a_target_mpc, 0.35)
+      if output_a_target_e2e < creep_lead_floor:
+        output_a_target_e2e = output_a_target_e2e + w_gap * (creep_lead_floor - output_a_target_e2e)
+      e2e_gap_hold_suppress = (w_gap >= 0.45)
+
+    # Gate E2E shouldStop so CAN-FD StopReq=1 does not latch prematurely at 1.3..2.0 km/h
+    e2e_stop_gated = bool(
+      output_should_stop_e2e
+      and not e2e_gap_hold_suppress
+      and (v_ego < 0.24 or (lead_status and d_rel <= 2.8))
     )
 
     candidates = [
       (output_a_target_mpc, self.mpc.source, output_should_stop_mpc),
       (self.a_cruise, LongitudinalPlanSource.cruise, cruise_should_stop),
-      (output_a_target_e2e, LongitudinalPlanSource.e2e, output_should_stop_e2e),
+      (output_a_target_e2e, LongitudinalPlanSource.e2e, e2e_stop_gated),
     ]
     output_a_target, self.mpc.source, _ = min(candidates, key=lambda c: c[0])
     if curve_offset < -0.05 and not soft_hold_active:
       output_a_target = min(output_a_target, curve_offset)
+    if output_should_stop_e2e and not e2e_gap_hold_suppress and 0.24 <= v_ego < 1.5 and not (lead_status and v_rel > 0.5):
+      output_a_target = min(output_a_target, -0.22)
+    if traffic_dec.a_cap is not None:
+      output_a_target = min(output_a_target, traffic_dec.a_cap)
     final_should_stop = stock_should_stop(v_ego, output_a_target, v_ego_stopping=v_ego_stopping, radar_lead=lead_one)
-    self.output_should_stop = any(stop_flag for _, _, stop_flag in candidates) or final_should_stop or soft_hold_active
-    if soft_hold_active:
+    self.output_should_stop = (
+      any(stop_flag for _, _, stop_flag in candidates)
+      or final_should_stop
+      or soft_hold_active
+      or traffic_dec.force_should_stop
+    )
+    if soft_hold_active or traffic_dec.force_should_stop:
       output_a_target = min(output_a_target, 0.0)
-    lead_status = bool(getattr(lead_one, "status", False))
-    lead_radar = bool(getattr(lead_one, "radar", True))
-    d_rel = float(getattr(lead_one, "dRel", 1e3) or 1e3) if lead_status else 1e3
-    v_lead = float(getattr(lead_one, "vLead", 0.0) or 0.0) if lead_status else 0.0
-    v_rel = float(getattr(lead_one, "vRel", v_lead - v_ego) or (v_lead - v_ego)) if lead_status else 0.0
-    a_lead = float(getattr(lead_one, "aLeadK", 0.0) or 0.0) if lead_status else 0.0
     blinker_active = bool(getattr(cs, "leftBlinker", False) or getattr(cs, "rightBlinker", False))
     lane_change_active = False
     meta = getattr(model_v2, "meta", None)
@@ -506,12 +654,14 @@ class StockLongitudinalPlanner:
       v_rel=v_rel,
       v_lead=v_lead,
       a_lead=a_lead,
+      lead_model_prob=lead_model_prob,
       t_follow=float(self.mpc.t_follow),
       stop_dist=float(getattr(self.mpc, "stop_distance", 6.0) or 6.0),
       curve_offset=curve_offset,
       should_stop=self.output_should_stop,
       fcw=self.fcw,
       reset_state=reset_state,
+      preserve_lead_on_reset=(not disengaged and not soft_hold_active),
       soft_hold_active=soft_hold_active,
       blinker_active=blinker_active,
       lane_change_active=lane_change_active,
@@ -527,9 +677,15 @@ class StockLongitudinalPlanner:
       d_rel=d_rel,
       camera_bump_capped=camera_bump_capped,
       curve_offset=curve_offset,
-      lat_accel=abs(current_curvature) * (v_ego ** 2),
+      lat_accel=lat_accel,
       reset_state=reset_state,
     )
+    if self._traffic_light_detect_mode > 0 or self._signal_assist_mode > 0:
+      self._traffic_state_out = int(traffic_dec.traffic_state)
+      self._traffic_x_state_override = traffic_dec.x_state_override
+    else:
+      self._traffic_state_out = int(self.traffic_observer.state)
+      self._traffic_x_state_override = None
 
     self.v_desired_filter.x = max(0.0, self.v_desired_filter.x + self.dt * (self.output_a_target + a_prev) / 2.0)
     self.output_v_target_now = float(v_ego)
@@ -565,8 +721,8 @@ class StockLongitudinalPlanner:
     lp.allowThrottle = True
 
     lp.aChangeCost = float(self.mpc.a_change_cost)
-    lp.xState = _map_xstate(self.mpc.source, self.output_should_stop)
-    lp.trafficState = int(self.traffic_observer.state)
+    lp.xState = _map_xstate(self.mpc.source, self.output_should_stop, self._traffic_x_state_override)
+    lp.trafficState = int(self._traffic_state_out)
     lp.cruiseTarget = float(self.v_cruise_kph)
     lp.tFollow = float(self.mpc.t_follow)
     lp.desiredDistance = float(self.mpc.desired_distance)

@@ -260,26 +260,32 @@ class LongControl:
           self.pid.reset()
           output_accel = a_target_ff
         elif a_target_ff >= -0.05:
-          # Low-speed acceleration: avoid integral windup across ~0.7s powertrain lag;
-          # compensate 5..30 kph shift deadband with a gentle lag-free feedforward.
+          # Low-speed acceleration: avoid integral windup across ~0.5..0.7s powertrain lag;
+          # compensate 5..38 kph shift deadband and uphill grade with gentle lag-free feedforward.
           self.pid.reset()
           acc_ff = 0.0
-          if v_ego < 9.0 and a_target_ff > 0.12:
-            v_acc_w = float(np.clip(np.interp(v_ego, [1.2, 2.2, 5.0, 9.0], [0.0, 1.0, 0.75, 0.0]), 0.0, 1.0))
-            a_acc_w = float(np.clip(np.interp(a_target_ff, [0.12, 0.35], [0.0, 1.0]), 0.0, 1.0))
-            acc_ff = 0.10 * v_acc_w * a_acc_w
-          output_accel = a_target_ff + acc_ff
+          if v_ego < 10.5 and a_target_ff > 0.12:
+            v_acc_w = float(np.clip(np.interp(v_ego, [1.4, 2.5, 5.5, 8.5, 10.5], [0.0, 1.0, 0.90, 0.65, 0.0]), 0.0, 1.0))
+            a_acc_w = float(np.clip(np.interp(a_target_ff, [0.12, 0.40], [0.0, 1.0]), 0.0, 1.0))
+            acc_ff = 0.18 * v_acc_w * a_acc_w
+          uh_ff = 0.0
+          if math.isfinite(pitch) and pitch > 0.02 and v_ego < 12.5 and a_target_ff > 0.08:
+            v_uh_w = float(np.clip(np.interp(v_ego, [0.8, 1.8, 9.5, 12.5], [0.0, 1.0, 0.80, 0.0]), 0.0, 1.0))
+            a_uh_w = float(np.clip(np.interp(a_target_ff, [0.08, 0.30], [0.0, 1.0]), 0.0, 1.0))
+            uh_ff = float(np.clip((pitch - 0.015) * 5.0, 0.0, 0.22)) * v_uh_w * a_uh_w
+          output_accel = a_target_ff + acc_ff + uh_ff
         else:
           # Low-speed braking: lag-free torque-converter creep + downhill gravity FF,
           # with mild braking-only ki below 6 m/s (21.6 km/h).
           brk_fade = float(np.clip(np.interp(-a_target_ff, [0.05, 0.25], [0.0, 1.0]), 0.0, 1.0))
           if self.pid.i < -0.35 * brk_fade:
             self.pid.i = -0.35 * brk_fade
-          creep_ff = -float(np.clip(np.interp(v_ego, [0.0, 1.4, 3.4], [0.18, 0.11, 0.0]), 0.0, 0.18)) * brk_fade
+          uphill_creep_scale = float(np.clip(np.interp(pitch, [0.015, 0.045], [1.0, 0.45]), 0.45, 1.0)) if math.isfinite(pitch) else 1.0
+          creep_ff = -float(np.clip(np.interp(v_ego, [0.0, 1.4, 3.0, 4.5], [0.18, 0.13, 0.07, 0.0]), 0.0, 0.18)) * brk_fade * uphill_creep_scale
           dh_ff = 0.0
-          if math.isfinite(pitch) and pitch < -0.02 and v_ego < 15.0:
-            v_fade = float(np.clip(np.interp(v_ego, [10.0, 15.0], [1.0, 0.0]), 0.0, 1.0))
-            dh_ff = float(np.clip((pitch + 0.015) * 7.5, -0.60, 0.0)) * v_fade * brk_fade
+          if math.isfinite(pitch) and pitch < -0.022:
+            v_fade = float(np.clip(np.interp(v_ego, [10.0, 28.0], [1.0, 0.55]), 0.55, 1.0))
+            dh_ff = float(np.clip((pitch + 0.018) * 7.5, -0.55, 0.0)) * v_fade * brk_fade
           output_accel = self.pid.update(error, speed=v_ego, feedforward=a_target_ff + creep_ff + dh_ff)
           if a_target_ff < -0.20 and self.pid.i > 0.0:
             self.pid.i = 0.0

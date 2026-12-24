@@ -95,11 +95,11 @@ def get_STOP_DISTANCE(personality=log.LongitudinalPersonality.standard, v_ego: f
   key = _personality_key(personality)
   has_v = v_ego is not None and math.isfinite(float(v_ego))
   if key == int(log.LongitudinalPersonality.aggressive):
-    base_stop = float(np.interp(float(v_ego), [0.0, 14.0], [4.5, STOP_DISTANCE])) if has_v else STOP_DISTANCE
+    base_stop = float(np.interp(float(v_ego), [0.0, 14.0], [3.5, STOP_DISTANCE])) if has_v else STOP_DISTANCE
   elif key == int(log.LongitudinalPersonality.standard):
-    base_stop = float(np.interp(float(v_ego), [0.0, 14.0], [4.8, STOP_DISTANCE])) if has_v else STOP_DISTANCE
+    base_stop = float(np.interp(float(v_ego), [0.0, 14.0], [3.8, STOP_DISTANCE])) if has_v else STOP_DISTANCE
   elif key == int(log.LongitudinalPersonality.relaxed):
-    base_stop = float(np.interp(float(v_ego), [0.0, 14.0], [5.4, STOP_DISTANCE])) if has_v else STOP_DISTANCE
+    base_stop = float(np.interp(float(v_ego), [0.0, 14.0], [4.6, STOP_DISTANCE])) if has_v else STOP_DISTANCE
   else:
     base_stop = STOP_DISTANCE
   dh_margin = 0.0

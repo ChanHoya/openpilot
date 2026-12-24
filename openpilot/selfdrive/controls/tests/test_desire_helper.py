@@ -164,3 +164,90 @@ class TestAtcNoPreLaneMove:
 
   def test_left_fork_remains_manual_only(self):
     assert self.run('fork left', 150, highway=True)[0] != log.LaneChangeState.laneChangeStarting
+
+
+def test_default_lane_line_check_blocks_solid_and_yellow_lines_with_torque_override():
+  helper = DesireHelper()
+  assert helper.laneLineCheck == 2
+
+  def _side_eval(left_raw, right_raw):
+    cs = SimpleNamespace(
+      leftLaneLine=left_raw,
+      rightLaneLine=right_raw,
+      leftBlindspot=False,
+      rightBlindspot=False,
+      vEgo=20.0,
+    )
+    from openpilot.selfdrive.modeld.constants import ModelConstants
+    n_pts = len(ModelConstants.T_IDXS)
+    x_pts = [float(i) * 3.0 for i in range(n_pts)]
+    empty_line = SimpleNamespace(x=x_pts, y=[1.8] * n_pts)
+    left_outer = SimpleNamespace(x=x_pts, y=[-5.4] * n_pts)
+    left_cur = SimpleNamespace(x=x_pts, y=[-1.8] * n_pts)
+    right_outer = SimpleNamespace(x=x_pts, y=[5.4] * n_pts)
+    edges = [SimpleNamespace(x=x_pts, y=[-8.0] * n_pts),
+             SimpleNamespace(x=x_pts, y=[8.0] * n_pts)]
+    md = SimpleNamespace(
+      laneLines=[left_outer, left_cur, empty_line, right_outer],
+      laneLineProbs=[1.0, 1.0, 1.0, 1.0],
+      roadEdges=edges,
+    )
+    rs = SimpleNamespace(
+      leadLeft=SimpleNamespace(status=False),
+      leadRight=SimpleNamespace(status=False),
+      leadsLeft=[],
+      leadsRight=[],
+    )
+    helper._process_sides(cs, md, rs)
+    return helper.left.lane_change_available_geom, helper.right.lane_change_available_geom
+
+  # White solid (11) / yellow solid (21) / yellow dashed (20) blocked; white dashed (10) allowed
+  for _ in range(10):
+    l_solid, r_dashed = _side_eval(11, 10)
+  assert (l_solid, r_dashed) == (False, True)
+
+  for _ in range(5):
+    l_yel_dash, r_yel_solid = _side_eval(20, 21)
+  assert (l_yel_dash, r_yel_solid) == (False, False)
+
+  # ONNX solid (1) blocked; ONNX dashed (0) allowed
+  for _ in range(5):
+    l_onnx_solid, r_onnx_dash = _side_eval(1, 0)
+  assert (l_onnx_solid, r_onnx_dash) == (False, True)
+
+  # Under default mode 2, automatic blinker without torque stays blocked on solid line, while driver torque overrides
+  helper._update_params_periodic = lambda: None
+  helper._process_sides = lambda car, model, radar: None
+  helper._check_desire_state = lambda model, car, maneuver: None
+  helper.laneChangeNeedTorque = 0
+  helper.laneChangeBsd = 0
+  side = helper.right
+  side.lane_available = True
+  side.edge_available = False
+  side.dist_to_edge_far = 2.0
+  side.lane_line_info_raw = 11
+  side.lane_line_info_mod = 1
+  side.lane_change_available_geom = False
+  side.lane_change_available = False
+  side.side_object_detected = False
+  side.bsd_hold_counter = 0
+  side.lane_line_info_edge_detect = False
+  side.lane_change_available_released = False
+  side.lane_available_trigger = False
+  side.lane_appeared = False
+  side.lane_exist_count.counter = 10
+  cs_no_tq = SimpleNamespace(
+    canValid=True, leftBlinker=False, rightBlinker=True, vEgo=20.0, aEgo=0.0,
+    trailerConnected=False, steeringTorque=0.0, steeringPressed=False,
+  )
+  cm = SimpleNamespace(atcType="", carrotCmdIndex=0, carrotCmd="", carrotArg="")
+  helper.update(cs_no_tq, SimpleNamespace(), True, 0.1, cm, SimpleNamespace())
+  helper.update(cs_no_tq, SimpleNamespace(), True, 0.1, cm, SimpleNamespace())
+  assert helper.lane_change_state == log.LaneChangeState.preLaneChange
+
+  cs_tq = SimpleNamespace(
+    canValid=True, leftBlinker=False, rightBlinker=True, vEgo=20.0, aEgo=0.0,
+    trailerConnected=False, steeringTorque=-1.0, steeringPressed=True,
+  )
+  helper.update(cs_tq, SimpleNamespace(), True, 0.1, cm, SimpleNamespace())
+  assert helper.lane_change_state == log.LaneChangeState.laneChangeStarting

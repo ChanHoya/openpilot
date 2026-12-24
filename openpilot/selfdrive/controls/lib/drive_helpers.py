@@ -94,11 +94,51 @@ LANELESS_LOW_SPEED_CURV_BP = (0.006, 0.015)          # 1/m (R ~ 167..67 m): full
 
 def laneless_curvature_smooth_tau(v_ego: float, target_curvature: float, prev_curvature: float) -> float:
   speed_weight = float(np.interp(v_ego, LANELESS_LOW_SPEED_SMOOTH_BP_MS, [1.0, 0.0]))
-  if speed_weight <= 0.0:
+  crawl_extra = float(np.interp(v_ego, [0.5, 2.5], [0.28, 0.0])) if v_ego < 2.5 else 0.0
+  if speed_weight <= 0.0 and crawl_extra <= 0.0:
     return LANELESS_CURVATURE_SMOOTH_TAU
   curv_mag = max(abs(float(target_curvature)), abs(float(prev_curvature)))
   straight_weight = float(np.interp(curv_mag, LANELESS_LOW_SPEED_CURV_BP, [1.0, 0.0]))
-  return LANELESS_CURVATURE_SMOOTH_TAU + LANELESS_LOW_SPEED_SMOOTH_EXTRA_TAU * speed_weight * straight_weight
+  return LANELESS_CURVATURE_SMOOTH_TAU + max(LANELESS_LOW_SPEED_SMOOTH_EXTRA_TAU * speed_weight * straight_weight, crawl_extra)
+
+
+def stabilize_low_speed_curvature(v_ego: float, target_curvature: float, current_curvature: float, model_v2=None) -> float:
+  """Clamp low-speed direct-action curvature spikes against model plan curvature and damp near standstill."""
+  target = float(target_curvature)
+  if not math.isfinite(target):
+    return float(current_curvature) if math.isfinite(float(current_curvature)) else 0.0
+  if not math.isfinite(float(v_ego)) or v_ego >= 4.5:
+    return target
+
+  v_safe = max(0.0, float(v_ego))
+  if model_v2 is not None:
+    try:
+      orient = getattr(model_v2, "orientation", None)
+      orient_rate = getattr(model_v2, "orientationRate", None)
+      yaws = getattr(orient, "z", None) if orient is not None else None
+      yrates = getattr(orient_rate, "z", None) if orient_rate is not None else None
+      n_t = len(ModelConstants.T_IDXS)
+      if yaws is not None and yrates is not None and len(yaws) == n_t and len(yrates) == n_t:
+        v_ref = max(2.5, v_safe)
+        vel = getattr(model_v2, "velocity", None)
+        vxs = getattr(vel, "x", None) if vel is not None else None
+        if vxs is not None and len(vxs) == n_t:
+          vx_03 = float(np.interp(0.3, ModelConstants.T_IDXS, vxs))
+          if math.isfinite(vx_03) and vx_03 > v_ref * 1.05:
+            v_ref = max(v_ref, min(vx_03 / 1.04, v_ref * 1.35))
+        k_plan = float(get_curvature_from_plan(yaws, yrates, ModelConstants.T_IDXS, v_ref, 0.3))
+        if math.isfinite(k_plan):
+          base_dev = float(np.interp(v_safe, [1.5, 3.0, 4.5], [0.005, 0.009, 0.20]))
+          rel_dev = float(np.interp(v_safe, [1.5, 4.5], [0.25, 1.0])) * abs(k_plan)
+          max_dev = base_dev + rel_dev
+          target = float(np.clip(target, k_plan - max_dev, k_plan + max_dev))
+    except (TypeError, ValueError, AttributeError, IndexError):
+      pass
+
+  if v_safe < 1.2 and math.isfinite(float(current_curvature)):
+    hold_w = float(np.interp(v_safe, [0.4, 1.2], [0.85, 0.0]))
+    target = (1.0 - hold_w) * target + hold_w * float(current_curvature)
+  return float(target)
 
 
 def clip_curvature(v_ego, prev_curvature, new_curvature, roll, max_lateral_jerk: float = MAX_LATERAL_JERK):
@@ -310,7 +350,23 @@ def _lane_center_and_width(lane_lines, lane_line_probs) -> tuple[float, float, f
 
   if w_l > 0.0 and w_r > 0.0:
     raw_width = y_right - y_left
-    width_mod = float(np.interp(raw_width, [2.0, 2.5], [0.0, 1.0]) * np.interp(raw_width, [4.5, 5.5], [1.0, 0.0]))
+    if raw_width > 3.55:
+      l_strong = (l_prob >= 0.65 and -2.15 <= y_left <= -0.65)
+      r_strong = (r_prob >= 0.65 and 0.65 <= y_right <= 2.15)
+      w_spread = float(np.interp(raw_width, [3.55, 4.15], [0.0, 1.0]))
+      if r_strong and not l_strong and (y_left < -2.30 or l_prob < r_prob - 0.15):
+        outlier_l = max(
+          float(np.interp(-y_left, [2.25, 2.85], [0.0, 1.0])),
+          float(np.interp(r_prob - l_prob, [0.15, 0.40], [0.0, 1.0])),
+        )
+        w_l *= (1.0 - 0.85 * w_spread * outlier_l)
+      elif l_strong and not r_strong and (y_right > 2.30 or r_prob < l_prob - 0.15):
+        outlier_r = max(
+          float(np.interp(y_right, [2.25, 2.85], [0.0, 1.0])),
+          float(np.interp(l_prob - r_prob, [0.15, 0.40], [0.0, 1.0])),
+        )
+        w_r *= (1.0 - 0.85 * w_spread * outlier_r)
+    width_mod = float(np.interp(raw_width, [2.0, 2.5], [0.0, 1.0]) * np.interp(raw_width, [3.75, 4.35], [1.0, 0.0]))
     w_both = min(w_l, w_r) * width_mod
     y_both = 0.5 * (y_left + y_right)
     w_lane_both = float(np.clip(raw_width, 2.5, 4.0))
@@ -464,9 +520,10 @@ def compute_curve_inner_curvature_assist(base_curvature, yaws, yaw_rates, t_idxs
       delta_kappa_lane = lane_conf * ramp * s_curve_factor * apex_factor * (0.60 + 0.40 * bias_strength) * outer_boost * pure_pursuit_curv
     elif drift_metric < -max_inner_shift or line_intrusion > 0.0:
       # Gently ease outward when inside target, escalating progressively only near the inside line
+      clearance_proximity = float(np.interp(inside_clearance, [1.05, 1.35], [1.0, 0.20]))
       intrusion_blend = max(
         float(np.interp(line_intrusion, [0.0, 0.45], [0.0, 1.0])),
-        float(np.interp(inner_overshoot, [0.35, 0.95], [0.0, 1.0])),
+        float(np.interp(inner_overshoot, [0.35, 0.95], [0.0, 1.0])) * clearance_proximity,
       )
       inner_gain = float(np.interp(intrusion_blend, [0.0, 1.0], [0.16, 0.95]))
       delta_kappa_lane = lane_conf * max(ramp, intrusion_blend) * inner_gain * pure_pursuit_curv
@@ -487,7 +544,7 @@ def compute_curve_inner_curvature_assist(base_curvature, yaws, yaw_rates, t_idxs
     and abs(preview_curvature) >= 0.85 * abs(base)
     and lane_est is not None
   ):
-    tightening_damp = float(np.interp(inside_clearance, [0.65, 1.05], [1.0, 0.65]))
+    tightening_damp = float(np.interp(inside_clearance, [0.70, 1.15], [1.0, 0.30]))
     raw_delta *= tightening_damp
   # Never let outward inside-line correction collapse or reverse the curve mid-turn
   if (raw_delta * curve_sign) < 0.0 and abs(base) > 0.004:
@@ -524,7 +581,9 @@ def compute_laneless_center_assist(base_curvature: float, v_ego: float, adjust_p
   if abs(y_center) <= deadzone:
     return base
 
-  excess_drift = math.copysign(min(abs(y_center) - deadzone, 0.35), y_center)
+  boundary_w = float(np.interp(abs(y_center), [0.45, 0.95], [0.0, 1.0])) * float(np.interp(lane_conf, [0.65, 0.85], [0.0, 1.0]))
+  max_excess = 0.35 + 0.50 * boundary_w
+  excess_drift = math.copysign(min(abs(y_center) - deadzone, max_excess), y_center)
   adjust_strength = adjust * 0.01
 
   # Pure pursuit lookahead distance (12m to 28m)
@@ -532,11 +591,13 @@ def compute_laneless_center_assist(base_curvature: float, v_ego: float, adjust_p
   pure_pursuit_curv = (2.0 * excess_drift) / (lookahead_dist ** 2)
 
   speed_damping = float(np.interp(v_ego * 3.6, [40.0, 80.0, 120.0], [1.0, 0.85, 0.65]))
-  delta_kappa_target = pure_pursuit_curv * adjust_strength * lane_conf * curve_gate * speed_damping
+  eff_strength = adjust_strength + max(0.0, 0.42 - adjust_strength) * boundary_w
+  delta_kappa_target = pure_pursuit_curv * eff_strength * lane_conf * curve_gate * speed_damping
 
   # Bound maximum restorative curvature rate to maintain gentle feel (<= ~0.08 m/s^2 lat accel)
-  max_delta = 0.08 * (adjust_strength / 0.10) / max(v_ego ** 2, 25.0)
-  max_delta = min(max_delta, 0.0012)
+  # while escalating smoothly when strongly approaching a confident lane boundary.
+  max_lat_accel = 0.08 * (adjust_strength / 0.10) + 0.27 * boundary_w
+  max_delta = min(max_lat_accel / max(v_ego ** 2, 25.0), 0.0012 + 0.0016 * boundary_w)
   delta_kappa = float(np.clip(delta_kappa_target, -max_delta, max_delta))
 
   return float(base + delta_kappa)

@@ -251,19 +251,22 @@ def test_stock_should_stop_and_hyundai_ki_anti_creep():
   moving_lead = _fake_radar_lead(status=True, d_rel=3.8, v_lead=1.5)
   far_lead = _fake_radar_lead(status=True, d_rel=6.0, v_lead=0.0)
 
-  # Close stopped lead delays stop latch to <= 0.38 m/s (avoids 2.5 kph StopReq clunk),
-  # while bumper-close stopped lead (<= 2.8m) still latches early at <= 0.65 m/s.
-  assert stock_should_stop(0.35, -0.25, v_ego_stopping=0.3, radar_lead=stopped_lead) is True
+  # Close stopped lead delays stop latch to <= 0.24 m/s (avoids 1.3..2.0 kph StopReq clunk),
+  # while bumper-close stopped lead (<= 2.8m) latches early at < 0.90 m/s (seg 15).
+  assert stock_should_stop(0.22, -0.25, v_ego_stopping=0.3, radar_lead=stopped_lead) is True
+  assert stock_should_stop(0.35, -0.25, v_ego_stopping=0.3, radar_lead=stopped_lead) is False
   assert stock_should_stop(0.65, -0.25, v_ego_stopping=0.3, radar_lead=stopped_lead) is False
   bumper_stopped_lead = _fake_radar_lead(status=True, d_rel=2.5, v_lead=0.2)
-  assert stock_should_stop(0.60, -0.25, v_ego_stopping=0.3, radar_lead=bumper_stopped_lead) is True
-  # Moving lead, positive accel target, or far lead must not trigger early stop
+  assert stock_should_stop(0.58, -0.25, v_ego_stopping=0.3, radar_lead=bumper_stopped_lead) is True
+  assert stock_should_stop(0.85, -0.25, v_ego_stopping=0.3, radar_lead=bumper_stopped_lead) is True
+  assert stock_should_stop(0.95, -0.25, v_ego_stopping=0.3, radar_lead=bumper_stopped_lead) is False
+  # Moving lead, positive accel target, or far lead at rolling speed must not trigger early stop
   assert stock_should_stop(0.65, -0.25, v_ego_stopping=0.3, radar_lead=moving_lead) is False
   assert stock_should_stop(0.65, 0.15, v_ego_stopping=0.3, radar_lead=stopped_lead) is False
   assert stock_should_stop(0.65, -0.25, v_ego_stopping=0.3, radar_lead=far_lead) is False
-  # Standard fallback below v_ego_stopping still applies without lead
-  assert stock_should_stop(0.25, -0.1, v_ego_stopping=0.3, radar_lead=None) is True
-  assert stock_should_stop(0.55, -0.1, v_ego_stopping=0.3, radar_lead=None) is False
+  # Standard fallback below v_ego_stopping (clamped to <= 0.26) still applies without lead
+  assert stock_should_stop(0.22, -0.1, v_ego_stopping=0.3, radar_lead=None) is True
+  assert stock_should_stop(0.30, -0.1, v_ego_stopping=0.3, radar_lead=None) is False
 
   # Hyundai OP 1.0 with kiV=[0.0] gets braking-only low-speed integral gains that fade to 0 by 6 m/s
   cp_hyundai = NS(
@@ -309,10 +312,16 @@ def test_stock_should_stop_and_hyundai_ki_anti_creep():
   assert lc_aw.pid.i <= 0.0
   assert out_aw <= -0.50 + 1e-6
 
-  # Highway speed (>= 15 m/s) stays pure feedforward (kp=0, ki=0, dh_ff=0)
+  # Highway flat speed (>= 15 m/s, pitch=0) stays pure feedforward (kp=0, ki=0, dh_ff=0)
   lc_hw = LongControl(cp_hyundai, stock_longitudinal_mode=True)
-  out_hw, _, _ = lc_hw.update(True, _make_cs(16.7, 0.20), _make_plan(-0.80), [-3.5, 2.0], 0.0, empty_rs, pitch=-0.06)
+  out_hw, _, _ = lc_hw.update(True, _make_cs(16.7, 0.20), _make_plan(-0.80), [-3.5, 2.0], 0.0, empty_rs, pitch=0.0)
   assert out_hw == pytest.approx(-0.80, abs=1e-6)
+
+  # Highway downhill braking (pitch=-0.06) adds gentle gravity compensation while flat stays pure FF
+  out_hw_dh, _, _ = LongControl(cp_hyundai, stock_longitudinal_mode=True).update(
+    True, _make_cs(16.7, -0.80), _make_plan(-0.80), [-3.5, 2.0], 0.0, empty_rs, pitch=-0.06,
+  )
+  assert out_hw_dh < -0.95
 
   # (a) Standstill launch freezes PID (pure FF, zero windup before wheel-speed unstick spike)
   lc_launch = LongControl(cp_hyundai, stock_longitudinal_mode=True)
@@ -338,12 +347,27 @@ def test_stock_should_stop_and_hyundai_ki_anti_creep():
   out_creep, _, _ = lc_creep.update(True, _make_cs(0.8, -0.40), _make_plan(-0.40), [-3.5, 2.0], 0.0, empty_rs, pitch=0.0)
   assert out_creep < -0.50
 
-  # (e) Low-speed 5..25 kph shift-deadband accel feedforward without integral windup
+  # (e) Low-speed 5..35 kph shift-deadband accel feedforward without integral windup
   lc_acc_ff = LongControl(cp_hyundai, stock_longitudinal_mode=True)
   for _ in range(25):
     out_acc_ff, _, _ = lc_acc_ff.update(True, _make_cs(2.5, 0.10), _make_plan(0.40), [-3.5, 2.0], 0.0, empty_rs)
-  assert 0.45 <= out_acc_ff <= 0.52
+  assert 0.54 <= out_acc_ff <= 0.62
   assert lc_acc_ff.pid.i == 0.0
+
+  # (f) Uphill grade accel FF lifts low-speed acceleration without integral windup
+  lc_uh_ff = LongControl(cp_hyundai, stock_longitudinal_mode=True)
+  out_uh_ff, _, _ = lc_uh_ff.update(True, _make_cs(4.0, 0.10), _make_plan(0.40), [-3.5, 2.0], 0.0, empty_rs, pitch=0.04)
+  out_flat_ff, _, _ = LongControl(cp_hyundai, stock_longitudinal_mode=True).update(
+    True, _make_cs(4.0, 0.10), _make_plan(0.40), [-3.5, 2.0], 0.0, empty_rs, pitch=0.0,
+  )
+  assert out_uh_ff > out_flat_ff + 0.08
+  assert lc_uh_ff.pid.i == 0.0
+
+  # (g) Uphill creep braking FF is attenuated to avoid harsh uphill stop decel
+  out_up_creep, _, _ = LongControl(cp_hyundai, stock_longitudinal_mode=True).update(
+    True, _make_cs(0.8, -0.40), _make_plan(-0.40), [-3.5, 2.0], 0.0, empty_rs, pitch=0.04,
+  )
+  assert out_up_creep > out_creep + 0.05
 
   # Explicit non-zero KI or non-Hyundai keeps CP KI unchanged
   cp_toyota = NS(
@@ -497,7 +521,7 @@ def test_stock_comfort_shaper_creep_scurve_limo_stop_and_emergency():
     r = sh.shape(a_raw=1.95, v_ego=10.0 / 3.6, lead_status=True, d_rel=10.0, v_rel=2.0, v_lead=17.0 / 3.6, a_lead=1.0)
     outs.append(r.a_target)
   assert outs[0] < 0.05
-  assert max(outs) <= 1.22
+  assert max(outs) <= 1.35
   # S-curve onset bend: early step smaller than mid-ramp step
   assert (outs[1] - outs[0]) <= (outs[20] - outs[19]) + 1e-4 or outs[20] >= max(outs) - 1e-4
 
@@ -559,7 +583,7 @@ def test_stock_comfort_shaper_close_lead_departure_not_bypassed():
     )
     outs.append(r.a_target)
   assert outs[0] < 0.05
-  assert max(outs) <= 1.22
+  assert max(outs) <= 1.35
 
   # Braking/closing behind a close lead (d_rel=7.0m, v_rel=-1.2 m/s) must still bypass dampers immediately
   sh.reset(0.0)
@@ -790,7 +814,7 @@ def test_stock_op10_20261223_blinker_stop_ramp_curve_and_urban_tfollow():
       a_raw=1.95, v_ego=10.0 / 3.6, lead_status=True, lead_radar=True,
       d_rel=10.0, v_rel=2.0, v_lead=17.0 / 3.6, a_lead=1.0,
     ).a_target)
-  assert max(outs) <= 1.18 + 1e-6
+  assert max(outs) <= 1.35 + 1e-6
   assert outs[10] >= 0.45
 
   # 4) Speed-aware T_FOLLOW & STOP_DISTANCE balance urban crawl & downhill margin while keeping >= 50 kph unchanged
@@ -799,17 +823,18 @@ def test_stock_op10_20261223_blinker_stop_ramp_curve_and_urban_tfollow():
   assert get_T_FOLLOW(log.LongitudinalPersonality.aggressive, v_ego=14.0) == pytest.approx(1.05)
   assert get_T_FOLLOW(log.LongitudinalPersonality.standard, v_ego=2.0) == pytest.approx(1.12)
   assert get_T_FOLLOW(log.LongitudinalPersonality.standard, v_ego=14.0) == pytest.approx(1.30)
-  assert get_STOP_DISTANCE(log.LongitudinalPersonality.aggressive, v_ego=0.0) == pytest.approx(4.5)
-  assert get_STOP_DISTANCE(log.LongitudinalPersonality.standard, v_ego=0.0) == pytest.approx(4.8)
-  assert get_STOP_DISTANCE(log.LongitudinalPersonality.relaxed, v_ego=0.0) == pytest.approx(5.4)
+  assert get_STOP_DISTANCE(log.LongitudinalPersonality.aggressive, v_ego=0.0) == pytest.approx(3.5)
+  assert get_STOP_DISTANCE(log.LongitudinalPersonality.standard, v_ego=0.0) == pytest.approx(3.8)
+  assert get_STOP_DISTANCE(log.LongitudinalPersonality.relaxed, v_ego=0.0) == pytest.approx(4.6)
   assert get_STOP_DISTANCE(log.LongitudinalPersonality.aggressive, v_ego=14.0) == pytest.approx(6.0)
-  assert get_STOP_DISTANCE(log.LongitudinalPersonality.aggressive, v_ego=0.0, pitch=-0.06) > 5.0
-  assert get_STOP_DISTANCE(log.LongitudinalPersonality.standard, v_ego=0.0, pitch=-0.06) > 5.3
+  assert get_STOP_DISTANCE(log.LongitudinalPersonality.aggressive, v_ego=0.0, pitch=-0.06) > 4.0
+  assert get_STOP_DISTANCE(log.LongitudinalPersonality.standard, v_ego=0.0, pitch=-0.06) > 4.3
   assert get_T_FOLLOW(log.LongitudinalPersonality.aggressive) == pytest.approx(1.05)
 
-  # 5) stock_should_stop releases departing lead (>= 0.55 m/s) while holding stopped lead
-  assert stock_should_stop(0.35, -0.25, v_ego_stopping=0.3, radar_lead=_fake_radar_lead(status=True, d_rel=3.8, v_lead=0.7)) is False
-  assert stock_should_stop(0.35, -0.25, v_ego_stopping=0.3, radar_lead=_fake_radar_lead(status=True, d_rel=3.8, v_lead=0.2)) is True
+  # 5) stock_should_stop releases departing lead (>= 0.55 m/s) while holding stopped lead below 0.24 m/s
+  assert stock_should_stop(0.20, -0.25, v_ego_stopping=0.3, radar_lead=_fake_radar_lead(status=True, d_rel=3.8, v_lead=0.7)) is False
+  assert stock_should_stop(0.20, -0.25, v_ego_stopping=0.3, radar_lead=_fake_radar_lead(status=True, d_rel=3.8, v_lead=0.2)) is True
+  assert stock_should_stop(0.35, -0.25, v_ego_stopping=0.3, radar_lead=_fake_radar_lead(status=True, d_rel=3.8, v_lead=0.2)) is False
 
   # 6) Steep curve (3.3 m/s^2) onset ramps decisively within 0.75s
   cs = CurveSpeed(dt=0.05)
@@ -873,13 +898,13 @@ def test_stock_should_stop_far_rolling_lead_and_close_e2e_stop():
   far_rolling = _fake_radar_lead(status=True, d_rel=6.9, v_lead=0.5)
   assert stock_should_stop(0.49, -0.19, v_ego_stopping=0.5, radar_lead=far_rolling) is False
 
-  # Far stopped lead at genuine standstill still latches
+  # Far stopped lead at genuine standstill (< 0.24 m/s) still latches
   far_stopped = _fake_radar_lead(status=True, d_rel=6.9, v_lead=0.1)
-  assert stock_should_stop(0.25, -0.19, v_ego_stopping=0.5, radar_lead=far_stopped) is True
+  assert stock_should_stop(0.20, -0.19, v_ego_stopping=0.5, radar_lead=far_stopped) is True
 
-  # No-lead Hyundai vEgoStopping=0.5 is capped to <= 0.35 so rolling at 0.45 m/s does not latch stop
-  assert stock_should_stop(0.45, -0.10, v_ego_stopping=0.5, radar_lead=None) is False
-  assert stock_should_stop(0.32, -0.10, v_ego_stopping=0.5, radar_lead=None) is True
+  # No-lead Hyundai vEgoStopping=0.5 is capped to <= 0.26 so rolling at 0.35 m/s does not latch stop
+  assert stock_should_stop(0.35, -0.10, v_ego_stopping=0.5, radar_lead=None) is False
+  assert stock_should_stop(0.22, -0.10, v_ego_stopping=0.5, radar_lead=None) is True
 
   # Close stopped lead with winning e2e decel sets planner.output_should_stop via final_should_stop
   solver = FakeAcadosSolver()
@@ -924,11 +949,11 @@ def test_stock_comfort_shaper_no_urban_downhill_brake_lag_or_downhill_flare():
   assert r_no_flare.stop_flared is False
   assert r_no_flare.a_target == pytest.approx(-0.90)
 
-  # 4) Close bumper gap (d=3.4m < 3.8m): limousine flare disabled
+  # 4) Close bumper gap (d=3.2m < 3.4m): limousine flare disabled
   sh.reset(-0.90)
   r_close_no_flare = sh.shape(
     a_raw=-0.90, v_ego=1.5, pitch=0.0,
-    lead_status=True, lead_radar=True, d_rel=3.4, v_rel=-0.5, v_lead=1.0, a_lead=0.0,
+    lead_status=True, lead_radar=True, d_rel=3.2, v_rel=-0.5, v_lead=1.0, a_lead=0.0,
   )
   assert r_close_no_flare.stop_flared is False
 
@@ -980,3 +1005,410 @@ def test_stock_op10_20261224_low_speed_lead_anticipation_limo_flare_and_vmpc():
   )
   planner.update(sm_closing)
   assert planner.mpc.x0[1] >= 5.0 - 1e-6
+
+
+def test_stock_op10_track_a_e2e_stop_gate_lead_age_vision_and_closing_guard():
+  from openpilot.selfdrive.controls.lib.stock_comfort_shaper import StockComfortShaper
+
+  # 1) e2eStop=True is gated at v=0.45 m/s when d_rel=4.6m (must not latch StopReq early)
+  solver = FakeAcadosSolver()
+  mpc = StockLongitudinalMpc(solver=solver)
+  cp = car.CarParams.new_message(openpilotLongitudinalControl=True, longitudinalActuatorDelay=0.15, vEgoStopping=0.5)
+  planner = StockLongitudinalPlanner(cp, init_v=0.45, mpc=mpc, params=NS(get_int=lambda _k: 0))
+  sm_gate = _make_sm(
+    v_ego=0.45, a_ego=-0.20, v_cruise=50.0,
+    lead0=NS(status=True, radar=True, yRel=0.0, dRel=4.6, vLead=0.0, vRel=-0.45, aLeadK=0.0, aLeadTau=1.5, modelProb=0.9),
+    model_v2=_fake_model_v2(v_x=0.45, action_accel=-0.25, should_stop=True),
+  )
+  planner.update(sm_gate)
+  assert planner.output_should_stop is False
+  assert planner.output_a_target_base <= -0.22
+  assert planner.output_a_target <= -0.15
+
+  # Bumper-close (d=2.5m) with e2eStop=True still stops immediately for safety
+  sm_bumper = _make_sm(
+    v_ego=0.45, a_ego=-0.20, v_cruise=50.0,
+    lead0=NS(status=True, radar=True, yRel=0.0, dRel=2.5, vLead=0.0, vRel=-0.45, aLeadK=0.0, aLeadTau=1.5, modelProb=0.9),
+    model_v2=_fake_model_v2(v_x=0.45, action_accel=-0.25, should_stop=True),
+  )
+  planner.update(sm_bumper)
+  assert planner.output_should_stop is True
+
+  # 2) Pedal-override reset preserves lead_age, and #2 acq_floor never damps braking leads
+  sh = StockComfortShaper(dt=0.05)
+  for _ in range(20):
+    sh.shape(
+      a_raw=0.0, v_ego=44.2 / 3.6, lead_status=True, lead_radar=True,
+      d_rel=18.0, v_rel=-2.9, v_lead=9.4, a_lead=-1.5,
+    )
+  age_before = sh.lead_age
+  assert age_before >= 0.9
+  sh.shape(
+    a_raw=-0.50, v_ego=44.2 / 3.6, lead_status=True, lead_radar=True,
+    d_rel=18.0, v_rel=-2.9, v_lead=9.4, a_lead=-1.5, reset_state=True, preserve_lead_on_reset=True,
+  )
+  assert sh.lead_age > age_before
+  r_post = sh.shape(
+    a_raw=-1.13, v_ego=44.2 / 3.6, lead_status=True, lead_radar=True,
+    d_rel=18.0, v_rel=-2.9, v_lead=9.4, a_lead=-1.5,
+  )
+  # #1 early lead-decel anticipation strengthens braking beyond -1.13; #2 acq_floor must NOT damp it
+  assert r_post.a_target <= -1.13
+
+  # Even with fresh lead_age=0, braking lead / fast closing MUST bypass acq_floor
+  sh_new = StockComfortShaper(dt=0.05)
+  sh_new.reset(0.0)
+  r_new = sh_new.shape(
+    a_raw=-1.13, v_ego=44.2 / 3.6, lead_status=True, lead_radar=True,
+    d_rel=18.0, v_rel=-2.9, v_lead=9.4, a_lead=-1.5,
+  )
+  assert r_new.a_target <= -1.13
+
+  # 3) High-prob vision-only stopped/slow lead (seg 39: 42 kph, d=52m, v_rel=-8.0) triggers early decel
+  sh_vis = StockComfortShaper(dt=0.05)
+  sh_vis.reset(0.0)
+  r_vis = sh_vis.shape(
+    a_raw=-0.20, v_ego=42.0 / 3.6, lead_status=True, lead_radar=False, lead_model_prob=0.85,
+    d_rel=52.0, v_rel=-8.0, v_lead=2.0, a_lead=-0.4, stop_dist=5.5,
+  )
+  assert r_vis.lead_anticipated is True
+  assert r_vis.a_target <= -0.45
+
+  # 4) Close low-speed closing guard (seg 29: 12 kph, d=7.5m, v_rel=-0.7) prevents coasting
+  sh_cls = StockComfortShaper(dt=0.05)
+  sh_cls.reset(-0.22)
+  r_cls = sh_cls.shape(
+    a_raw=-0.22, v_ego=12.0 / 3.6, lead_status=True, lead_radar=True,
+    d_rel=7.5, v_rel=-0.7, v_lead=2.6, a_lead=-0.1, stop_dist=4.5,
+  )
+  assert r_cls.a_target <= -0.35
+
+  # 5) Low-speed receding-lead E2E timid-hold floor (seg 44: v=1.3 kph, d=8.5m, v_lead=1.9)
+  from openpilot.selfdrive.controls.lib.stock_long_mpc import T_IDXS as T_IDXS_MPC
+
+  class RecedingSolver(FakeAcadosSolver):
+    def get(self, idx, key):
+      if key == "x":
+        t = float(T_IDXS_MPC[min(idx, len(T_IDXS_MPC) - 1)])
+        return np.array([idx * 0.5, 1.3 / 3.6 + 0.5 * t, 0.5], dtype=float)
+      return np.zeros(1, dtype=float)
+
+  mpc_rec = StockLongitudinalMpc(solver=RecedingSolver())
+  planner_rec = StockLongitudinalPlanner(cp, init_v=1.3 / 3.6, init_a=0.25, mpc=mpc_rec, params=NS(get_int=lambda _k: 0))
+  sm_rec = _make_sm(
+    v_ego=1.3 / 3.6, a_ego=0.0, v_cruise=50.0,
+    lead0=NS(status=True, radar=True, yRel=0.0, dRel=8.5, vLead=1.9, vRel=1.54, aLeadK=0.5, aLeadTau=1.5, modelProb=0.9),
+    model_v2=_fake_model_v2(v_x=1.3 / 3.6, action_accel=-0.14, should_stop=False),
+  )
+  planner_rec.update(sm_rec)
+  assert planner_rec.output_a_target_base >= 0.25
+  assert planner_rec.output_a_target > 0.0
+  for _ in range(4):
+    planner_rec.update(sm_rec)
+  assert planner_rec.output_a_target >= 0.20
+
+  # 6) Low-speed creep accel cap trims 0-6 kph surge and opens 12-35 kph shift band
+  sh_cap_hi = StockComfortShaper(dt=0.05)
+  sh_cap_hi.reset(1.5)
+  r_cap_0 = sh_cap_hi.shape(
+    a_raw=1.6, v_ego=1.0 / 3.6, lead_status=True, lead_radar=True,
+    d_rel=10.0, v_rel=1.5, v_lead=2.0, a_lead=0.5,
+  )
+  sh_cap_mid = StockComfortShaper(dt=0.05)
+  sh_cap_mid.reset(1.5)
+  r_cap_22 = sh_cap_mid.shape(
+    a_raw=1.6, v_ego=22.0 / 3.6, lead_status=True, lead_radar=True,
+    d_rel=16.0, v_rel=1.5, v_lead=7.6, a_lead=0.5,
+  )
+  assert r_cap_0.a_target < 1.15
+  assert r_cap_22.a_target > 1.35
+
+
+def test_stock_traffic_stop_controller_modes_lead_yield_and_highway():
+  from openpilot.selfdrive.controls.lib.stock_traffic_stop import (
+    StockTrafficStopController,
+    TRAFFIC_STATE_GREEN,
+    TRAFFIC_STATE_OFF,
+    TRAFFIC_STATE_RED,
+    XSTATE_E2E_STOP,
+    XSTATE_E2E_STOPPED,
+  )
+
+  def _make_mv2(v0, v_end, x_end, y_end=0.0, action_accel=-0.5, should_stop=False):
+    return NS(
+      position=NS(x=[0.0, x_end], y=[0.0, y_end], t=[0.0, 10.0]),
+      velocity=NS(x=[v0, v_end]),
+      action=NS(desiredAcceleration=action_accel, shouldStop=should_stop),
+    )
+
+  def _sm(mv2, traffic_state=0):
+    d = {
+      "modelV2": mv2,
+      "carrotMan": NS(trafficState=traffic_state, desiredSpeed=60.0, atcType=""),
+      "radarState": NS(leadOne=NS(status=False), leadTwo=NS(status=False)),
+    }
+
+    class _FakeTSM(dict):
+      def __init__(self, data):
+        super().__init__(data)
+        now_m = time.monotonic()
+        self.seen = {k: True for k in data}
+        self.alive = {k: True for k in data}
+        self.valid = {k: True for k in data}
+        self.recv_time = {k: now_m for k in data}
+
+    return _FakeTSM(d)
+
+  # (a) Mode 1: red light decelerates smoothly and holds stopped until gas override (10s suppress)
+  ctrl = StockTrafficStopController(dt=0.05, enable_signal_runtime=False)
+  for _ in range(6):
+    dec = ctrl.update(
+      sm=_sm(_make_mv2(10.0, 0.5, 25.0, action_accel=-0.6)),
+      v_ego=10.0, e2e_accel=-0.6, traffic_light_detect_mode=1,
+    )
+  assert dec.traffic_state == TRAFFIC_STATE_RED
+  assert dec.x_state_override == XSTATE_E2E_STOP
+  assert dec.suppress_accel_boost is True
+  assert dec.a_cap is not None and dec.a_cap < -0.5
+
+  # Reach standstill -> held in Mode 1 even when model turns green
+  dec_stop = ctrl.update(
+    sm=_sm(_make_mv2(0.0, 8.0, 120.0, action_accel=0.5)),
+    v_ego=0.1, e2e_accel=0.5, standstill=True, traffic_light_detect_mode=1,
+  )
+  assert dec_stop.x_state_override == XSTATE_E2E_STOPPED
+  assert dec_stop.force_should_stop is True
+  for _ in range(20):
+    dec_hold = ctrl.update(
+      sm=_sm(_make_mv2(0.0, 8.0, 120.0, action_accel=0.5)),
+      v_ego=0.0, e2e_accel=0.5, standstill=True, traffic_light_detect_mode=1,
+    )
+  assert dec_hold.force_should_stop is True
+
+  # Gas override clears hold and suppresses for 10s
+  dec_gas = ctrl.update(
+    sm=_sm(_make_mv2(10.0, 0.5, 25.0, action_accel=-0.6)),
+    v_ego=0.0, e2e_accel=-0.6, gas_pressed=True, traffic_light_detect_mode=1,
+  )
+  assert dec_gas.force_should_stop is False
+  assert ctrl.gas_suppress_timer == pytest.approx(10.0)
+
+  # (b) Mode 2: red stop -> green auto-resume
+  ctrl2 = StockTrafficStopController(dt=0.05, enable_signal_runtime=False)
+  for _ in range(6):
+    ctrl2.update(
+      sm=_sm(_make_mv2(10.0, 0.5, 25.0, action_accel=-0.6)),
+      v_ego=10.0, e2e_accel=-0.6, traffic_light_detect_mode=2,
+    )
+  ctrl2.update(
+    sm=_sm(_make_mv2(0.0, 0.0, 2.0, action_accel=-0.3)),
+    v_ego=0.1, e2e_accel=-0.3, standstill=True, traffic_light_detect_mode=2,
+  )
+  assert ctrl2.state == "stopped"
+  for _ in range(15):
+    dec_go = ctrl2.update(
+      sm=_sm(_make_mv2(0.0, 9.0, 120.0, action_accel=0.5)),
+      v_ego=0.0, e2e_accel=0.5, standstill=True, traffic_light_detect_mode=2,
+    )
+  assert ctrl2.state == "cruise"
+  assert dec_go.traffic_state == TRAFFIC_STATE_GREEN
+  assert dec_go.force_should_stop is False
+
+  # (c) Any lead prevents solo stop entry (including d_rel > x_end + 2.0), and closer lead yields active stop
+  ctrl3 = StockTrafficStopController(dt=0.05, enable_signal_runtime=False)
+  for _ in range(6):
+    dec_stopped_lead = ctrl3.update(
+      sm=_sm(_make_mv2(4.9, 0.1, 15.5, action_accel=-0.59)),
+      v_ego=4.9, e2e_accel=-0.59, lead_status=True, d_rel=19.2, v_lead=0.0, traffic_light_detect_mode=2,
+    )
+  assert ctrl3.state == "cruise"
+  assert dec_stopped_lead.force_should_stop is False
+  assert dec_stopped_lead.a_cap is None
+  assert dec_stopped_lead.reason == "lead_follow"
+
+  ctrl3_yield = StockTrafficStopController(dt=0.05, enable_signal_runtime=False)
+  for _ in range(6):
+    ctrl3_yield.update(
+      sm=_sm(_make_mv2(10.0, 0.5, 30.0, action_accel=-0.6)),
+      v_ego=10.0, e2e_accel=-0.6, lead_status=False, traffic_light_detect_mode=2,
+    )
+  assert ctrl3_yield.state == "stopping"
+  dec_lead = ctrl3_yield.update(
+    sm=_sm(_make_mv2(10.0, 0.5, 30.0, action_accel=-0.6)),
+    v_ego=10.0, e2e_accel=-0.6, lead_status=True, d_rel=12.0, traffic_light_detect_mode=2,
+  )
+  assert dec_lead.force_should_stop is False
+  assert dec_lead.a_cap is None
+  assert dec_lead.reason == "lead_in_stop_range"
+
+  # (g) Protected left-turn hold: model green & straight trafficState=2 stay held; 1->3 releases
+  ctrl_lt = StockTrafficStopController(dt=0.05, enable_signal_runtime=False)
+  for _ in range(6):
+    ctrl_lt.update(
+      sm=_sm(_make_mv2(10.0, 0.5, 25.0, action_accel=-0.6), traffic_state=1),
+      v_ego=10.0, e2e_accel=-0.6, left_blinker=True, traffic_light_detect_mode=2,
+    )
+  ctrl_lt.update(
+    sm=_sm(_make_mv2(0.0, 0.0, 2.0, action_accel=-0.3), traffic_state=1),
+    v_ego=0.1, e2e_accel=-0.3, standstill=True, left_blinker=True, traffic_light_detect_mode=2,
+  )
+  assert ctrl_lt.state == "stopped"
+  for _ in range(15):
+    dec_lt_hold = ctrl_lt.update(
+      sm=_sm(_make_mv2(0.0, 9.0, 120.0, action_accel=0.5), traffic_state=1),
+      v_ego=0.0, e2e_accel=0.5, standstill=True, left_blinker=True, traffic_light_detect_mode=2,
+    )
+  assert ctrl_lt.state == "stopped"
+  assert dec_lt_hold.force_should_stop is True
+  dec_lt_straight = ctrl_lt.update(
+    sm=_sm(_make_mv2(0.0, 9.0, 120.0, action_accel=0.5), traffic_state=2),
+    v_ego=0.0, e2e_accel=0.5, standstill=True, left_blinker=True, traffic_light_detect_mode=2,
+  )
+  assert ctrl_lt.state == "stopped"
+  assert dec_lt_straight.force_should_stop is True
+  ctrl_lt.update(
+    sm=_sm(_make_mv2(0.0, 0.0, 2.0, action_accel=-0.3), traffic_state=1),
+    v_ego=0.0, e2e_accel=-0.3, standstill=True, left_blinker=True, traffic_light_detect_mode=2,
+  )
+  dec_lt_go = ctrl_lt.update(
+    sm=_sm(_make_mv2(0.0, 9.0, 120.0, action_accel=0.5), traffic_state=3),
+    v_ego=0.0, e2e_accel=0.5, standstill=True, left_blinker=True, traffic_light_detect_mode=2,
+  )
+  assert ctrl_lt.state == "cruise"
+  assert dec_lt_go.traffic_state == TRAFFIC_STATE_GREEN
+  assert dec_lt_go.force_should_stop is False
+
+  # (h) Motorway suspension suppresses red stop and resets active stopping
+  ctrl_mw = StockTrafficStopController(dt=0.05, enable_signal_runtime=False)
+  for _ in range(6):
+    ctrl_mw.update(
+      sm=_sm(_make_mv2(10.0, 0.5, 25.0, action_accel=-0.6)),
+      v_ego=10.0, e2e_accel=-0.6, traffic_light_detect_mode=2,
+    )
+  assert ctrl_mw.state == "stopping"
+  sm_mw = _sm(_make_mv2(10.0, 0.5, 25.0, action_accel=-0.6))
+  sm_mw["carState"] = NS(canValid=True, naviMotorway=True)
+  dec_mw = ctrl_mw.update(
+    sm=sm_mw, v_ego=10.0, e2e_accel=-0.6, traffic_light_detect_mode=2,
+  )
+  assert ctrl_mw.state == "cruise"
+  assert dec_mw.a_cap is None
+  assert dec_mw.force_should_stop is False
+  assert dec_mw.reason == "motorway_suspended"
+
+  # (d) Highway (>= 82 kph) and Mode 0 have zero control impact
+  ctrl4 = StockTrafficStopController(dt=0.05, enable_signal_runtime=False)
+  for _ in range(10):
+    dec_hw = ctrl4.update(
+      sm=_sm(_make_mv2(25.0, 0.5, 40.0, action_accel=-0.8)),
+      v_ego=25.0, e2e_accel=-0.8, traffic_light_detect_mode=2,
+    )
+  assert dec_hw.a_cap is None
+  assert dec_hw.force_should_stop is False
+  assert dec_hw.traffic_state == TRAFFIC_STATE_OFF
+
+  dec_off = ctrl4.update(
+    sm=_sm(_make_mv2(10.0, 0.5, 25.0, action_accel=-0.8)),
+    v_ego=10.0, e2e_accel=-0.8, traffic_light_detect_mode=0, signal_assist_mode=0,
+  )
+  assert dec_off.a_cap is None
+  assert dec_off.force_should_stop is False
+
+  # (e) Camera SignalStartGuard hold veto mock
+  fake_guard_rt = NS(
+    read=lambda sm, now=None: ({}, {"now": 1.0, "enabled": True, "valid": True, "drive": True}),
+    guard=NS(update=lambda *a, **kw: NS(hold=True, green_confirmed=False)),
+    record=lambda *a, **kw: None,
+  )
+  ctrl5 = StockTrafficStopController(dt=0.05, enable_signal_runtime=False, start_runtime=fake_guard_rt)
+  dec_sg = ctrl5.update(
+    sm=_sm(_make_mv2(0.0, 8.0, 120.0, action_accel=0.5)),
+    v_ego=0.0, e2e_accel=0.5, standstill=True, traffic_light_detect_mode=2, signal_assist_mode=1, now=1.0,
+  )
+  assert dec_sg.force_should_stop is True
+  assert dec_sg.traffic_state == TRAFFIC_STATE_RED
+  assert dec_sg.reason == "signal_start_guard_hold"
+
+  # (f) Camera SignalStopPrepare pre-decel mock
+  fake_prep_rt = NS(
+    read=lambda sm, now=None: ({}, {"now": 1.0, "enabled": True, "valid": True, "drive": True, "actuate": True, "turning": False}),
+    prepare=NS(update=lambda *a, **kw: NS(active=True)),
+    record_prepare=lambda *a, **kw: None,
+  )
+  ctrl6 = StockTrafficStopController(dt=0.05, enable_signal_runtime=False, prepare_runtime=fake_prep_rt)
+  dec_prep = ctrl6.update(
+    sm=_sm(_make_mv2(12.0, 12.0, 120.0, action_accel=0.3)),
+    v_ego=12.0, a_ego=0.2, e2e_accel=0.3, traffic_light_detect_mode=2, signal_assist_mode=2, prev_output_a=0.2, now=1.0,
+  )
+  assert dec_prep.prepare_active is True
+  assert dec_prep.suppress_accel_boost is True
+  assert dec_prep.a_cap is not None and dec_prep.a_cap < 0.2
+
+
+def test_close_radar_lead_e2e_premature_stop_guard_and_bypasses():
+  class FakeCreepMpc:
+    def __init__(self, v_ego):
+      self.source = log.LongitudinalPlan.LongitudinalPlanSource.lead0
+      self.t_follow = 1.12
+      self.stop_distance = 3.8
+      self.desired_distance = 5.0
+      self.a_change_cost = 200.0
+      self.crash_cnt = 0
+      self.solve_time = 0.001
+      self.v_solution = v_ego + 0.25 * np.asarray(T_IDXS, dtype=float)
+      self.a_solution = np.full(N + 1, 0.25)
+      self.j_solution = np.zeros(N)
+
+    def set_weights(self, *a, **kw):
+      pass
+
+    def set_cur_state(self, *a, **kw):
+      pass
+
+    def update(self, *a, **kw):
+      pass
+
+  cp = NS(openpilotLongitudinalControl=True, longitudinalActuatorDelay=0.2, vEgoStopping=0.3)
+  params = NS(get_int=lambda _k: 0, get_bool=lambda _k: False)
+
+  def _run_case(*, d_rel, v_ego, e2e_a, should_stop, traffic_cap=None):
+    planner = StockLongitudinalPlanner(cp, init_v=v_ego, init_a=0.0, mpc=FakeCreepMpc(v_ego), params=params)
+    if traffic_cap is not None:
+      planner.traffic_stop = NS(
+        update=lambda **kw: NS(
+          a_cap=traffic_cap, force_should_stop=True, suppress_accel_boost=True,
+          traffic_state=1, x_state_override=None,
+        )
+      )
+    lead = NS(status=True, radar=True, dRel=d_rel, vLead=0.0, vRel=-v_ego, aLeadK=0.0, aLeadTau=1.5, modelProb=0.95)
+    mv2 = _fake_model_v2(v_x=v_ego, action_accel=e2e_a, should_stop=should_stop)
+    sm = _make_sm(v_ego=v_ego, v_cruise=50.0, lead0=lead, model_v2=mv2)
+    sm["controlsState"].curvature = 0.0
+    sm["carState"].steeringAngleDeg = 0.0
+    sm["carState"].leftBlinker = False
+    sm["carState"].gasPressed = False
+    sm["carState"].brakePressed = False
+    planner.update(sm)
+    return planner
+
+  # (a) Seg 3 shape: stopped radar lead at 7.7m / 4.6m, timid e2e (-0.11 + shouldStop) must NOT force early stop
+  p_77 = _run_case(d_rel=7.7, v_ego=1.1, e2e_a=-0.11, should_stop=True)
+  assert p_77.output_should_stop is False
+  assert p_77.output_a_target_base > 0.0
+
+  p_46 = _run_case(d_rel=4.6, v_ego=1.1, e2e_a=-0.11, should_stop=True)
+  assert p_46.output_should_stop is False
+  assert p_46.output_a_target_base > -0.10
+
+  # (b) Hard E2E emergency brake (raw <= -1.0) MUST bypass the guard
+  p_emerg = _run_case(d_rel=7.7, v_ego=1.5, e2e_a=-1.5, should_stop=True)
+  assert p_emerg.output_a_target_base <= -0.22
+
+  # (c) Active traffic-light stop MUST bypass the guard
+  p_tl = _run_case(d_rel=7.7, v_ego=1.5, e2e_a=-0.11, should_stop=True, traffic_cap=-0.8)
+  assert p_tl.output_should_stop is True
+  assert p_tl.output_a_target_base <= -0.8
+
+  # (d) Already at MPC stop distance (d_rel = 3.9m <= 3.8 + 0.4) -> guard off, E2E stop respected
+  p_near = _run_case(d_rel=3.9, v_ego=0.8, e2e_a=-0.11, should_stop=True)
+  assert p_near.output_a_target_base <= -0.22

@@ -194,3 +194,19 @@ def test_modeld_get_action_integration():
   # desiredCurvature must be positive to steer right toward center
   assert action_adj_0.desiredCurvature == pytest.approx(0.0)
   assert action_adj_10.desiredCurvature > 0.0
+
+
+def test_boundary_drift_escalates_recovery_while_mild_drift_unchanged():
+  v_ego = 18.0  # ~65 km/h (seg 42 post-lane-change shape)
+  lines_mild, probs = _make_lane_lines(y_center=0.30)
+  lines_edge, _ = _make_lane_lines(y_center=0.90)
+
+  c_mild = compute_laneless_center_assist(0.0, v_ego, 15.0, lane_lines=lines_mild, lane_line_probs=probs)
+  c_edge = compute_laneless_center_assist(0.0, v_ego, 15.0, lane_lines=lines_edge, lane_line_probs=probs)
+  assert c_edge > c_mild * 3.0
+  assert c_edge <= 0.0028
+
+  # Low-confidence lane lines must not trigger boundary escalation
+  low_probs = np.array([0.1, 0.40, 0.40, 0.1], dtype=float)
+  c_edge_low_conf = compute_laneless_center_assist(0.0, v_ego, 15.0, lane_lines=lines_edge, lane_line_probs=low_probs)
+  assert c_edge_low_conf < c_edge * 0.5

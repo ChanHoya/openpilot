@@ -363,3 +363,32 @@ def test_brief_non_blinker_reaction_spike_does_not_slam_deep_yield_to_zero(monke
   assert controller.override_deep_yield_cap >= controller.params.ANGLE_MIN_TORQUE
 
 
+def test_apply_steer_angle_limits_physics_low_speed_and_reengage_damping():
+  # Standstill / crawl (0..1.5 m/s) stays tight (<= 0.35..0.55 deg/tick) instead of 0.8..1.1
+  step_0 = carcontroller.apply_steer_angle_limits_physics(
+    desired_sw_deg=45.0, last_sw_deg=0.0, v_ego=0.0, steering_sw_deg=0.0,
+    lat_active=True, wheelbase_m=3.0, steer_ratio=14.0, steer_sw_max_deg=450.0,
+  )
+  assert 0.0 < step_0 <= 0.35 + 1e-6
+
+  step_15 = carcontroller.apply_steer_angle_limits_physics(
+    desired_sw_deg=45.0, last_sw_deg=0.0, v_ego=1.5, steering_sw_deg=0.0,
+    lat_active=True, wheelbase_m=3.0, steer_ratio=14.0, steer_sw_max_deg=450.0,
+  )
+  assert 0.0 < step_15 <= 0.55 + 1e-6
+
+  # Seg 36 t=2207 shape: v_ego=1.9 m/s (6.9 kph) re-engage with large error (>15 deg) stays <= 0.55 deg/tick
+  step_reengage = carcontroller.apply_steer_angle_limits_physics(
+    desired_sw_deg=-31.0, last_sw_deg=13.0, v_ego=1.9, steering_sw_deg=13.0,
+    lat_active=True, wheelbase_m=3.0, steer_ratio=14.0, steer_sw_max_deg=450.0,
+  )
+  assert abs(step_reengage - 13.0) <= 0.55 + 1e-6
+
+  # Unwinding from large angle (>= MAX_ANGLE=85 deg) retains quicker return safety path
+  step_unwind = carcontroller.apply_steer_angle_limits_physics(
+    desired_sw_deg=0.0, last_sw_deg=100.0, v_ego=2.0, steering_sw_deg=100.0,
+    lat_active=True, wheelbase_m=3.0, steer_ratio=14.0, steer_sw_max_deg=450.0,
+  )
+  assert abs(step_unwind - 100.0) >= 1.4
+
+

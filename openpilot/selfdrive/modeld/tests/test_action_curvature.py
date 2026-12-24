@@ -92,3 +92,9 @@ def test_action_curvature_normalizes_vision_speed_overshoot_only(action_function
   # Lower vision speed (braking) and within +5% tolerance keep exact v_ego^2 denominator
   assert eval_vx(10.0, 8.0, 2.0) == pytest.approx(2.0 / (10.0 ** 2), rel=1e-6)
   assert eval_vx(10.0, 10.4, 2.0) == pytest.approx(2.0 / (10.0 ** 2), rel=1e-6)
+
+  # Low-speed vision-speed overshoot (seg 36: v_ego=2.68, vx=3.38) now also normalizes downward
+  low_spd_norm = eval_vx(2.68, 3.38, -0.35)
+  raw_no_norm = -0.35 / (2.68 ** 2)
+  assert abs(low_spd_norm) < abs(raw_no_norm)
+  assert low_spd_norm == pytest.approx(-0.35 / ((3.38 / 1.04) ** 2), rel=1e-6)

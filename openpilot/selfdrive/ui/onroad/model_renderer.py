@@ -2136,14 +2136,16 @@ class ModelRenderer(Widget):
         )
       if cam_limit > 0 and 0.5 <= cam_dist <= 500.0:
         d_cam = min(cam_dist, max(1.0, float(xs[-1]) - cam_to_bumper)) + cam_to_bumper
-        sy_cam = float(np.interp(d_cam, xs, raw[:, 1])) + 2.6
+        sy_cam = float(np.interp(d_cam, xs, raw[:, 1])) - 2.6
         sz_cam = float(np.interp(d_cam, xs, raw[:, 2])) + road_z_off - 5.2
         p_cam = self._project_point_unclipped(d_cam, sy_cam, sz_cam)
         sign_r = float(np.clip(820.0 / max(8.5, cam_dist), 22.0, 92.0))
-        cam_cx = float(p_cam[0]) if p_cam is not None else float(self._rect.x + self._rect.width * 0.62)
+        cam_cx = float(p_cam[0]) if p_cam is not None else float(self._rect.x + self._rect.width * 0.36)
         cam_cy = float(p_cam[1]) if p_cam is not None else float(self._rect.y + self._rect.height * 0.23)
-        min_cam_cx = self._rect.x + self._rect.width * 0.60 if overhead_drawn else self._rect.x + self._rect.width * 0.18
-        cam_cx = float(np.clip(cam_cx, min_cam_cx, self._rect.x + self._rect.width * 0.86))
+        left_lim = self._rect.x + max(self._rect.width * 0.20, sign_r + 24.0)
+        right_default = self._rect.x + self._rect.width * 0.44
+        right_lim = min(right_default, tl_cx - tl_w * 0.5 - sign_r - 24.0) if overhead_drawn else right_default
+        cam_cx = float(np.clip(cam_cx, left_lim, max(left_lim, right_lim)))
         cam_cy = float(np.clip(cam_cy, self._rect.y + sign_r + 12.0, max(self._rect.y + sign_r + 14.0, self._rect.y + self._rect.height * 0.30)))
         view_3d_draw.draw_speed_camera_sign(cam_cx, cam_cy, sign_r, cam_limit, cam_dist, overspeed, is_night)
 

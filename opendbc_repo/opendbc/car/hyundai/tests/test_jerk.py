@@ -397,3 +397,116 @@ def test_carrot_cruise_fixed_decel_only_yields_to_active_parallax():
     cc.longActive = long_active
     jerk.check_carrot_cruise(cc, cs, SimpleNamespace(atcDistance=0), False, .3, .3)
     assert jerk.carrot_cruise == expected
+
+
+def test_canfd_reengage_seed_and_catchup_jerk(monkeypatch):
+  from opendbc.car import Bus, structs
+  from opendbc.car.hyundai import carcontroller, hyundaicanfd
+  from opendbc.car.hyundai.values import CAR
+
+  params = SimpleNamespace(get_bool=lambda _k: False, get_int=lambda _k: 0, get_float=lambda _k: -1.0)
+  monkeypatch.setattr(carcontroller, "Params", lambda: params)
+  monkeypatch.setattr(hyundaicanfd, "create_ccnc_messages", lambda *a, **kw: [])
+  monkeypatch.setattr(hyundaicanfd, "create_fca_warning_light", lambda *a, **kw: [])
+  monkeypatch.setattr(hyundaicanfd, "create_adrv_messages", lambda *a, **kw: [])
+  monkeypatch.setattr(hyundaicanfd, "create_tcs_messages", lambda *a, **kw: [])
+
+  captured = []
+  def _fake_scc2(_packer, _can, enabled, accel_value_last, accel, stopping, gas_override,
+                 _set_speed, _hud, hj, _cs, _stop_ctrl, **_kw):
+    captured.append((enabled, gas_override, accel_value_last, accel, hj.jerk_l))
+    if not enabled or gas_override:
+      return None, 0.0
+    step_l = max(0.0, float(hj.jerk_l)) * 0.02
+    val = max(accel, min(accel_value_last + 0.02, max(accel_value_last - step_l, accel)))
+    return ("SCC_CONTROL", 0, {"aReqValue": val}), val
+  monkeypatch.setattr(hyundaicanfd, "create_acc_control_scc2", _fake_scc2)
+
+  cp = structs.CarParams(
+    carFingerprint=CAR.KIA_EV6,
+    flags=int(HyundaiFlags.CANFD | HyundaiFlags.CAMERA_SCC),
+    openpilotLongitudinalControl=True,
+    stoppingDecelRate=0.8,
+    steerControlType=structs.CarParams.SteerControlType.torque,
+    steerRatio=15.0,
+    wheelbase=3.01,
+  )
+  ctrl = carcontroller.CarController({Bus.pt: "hyundai_canfd_generated"}, cp)
+  ctrl.frame = 0
+  ctrl.canfd_stopping = None
+  ctrl.steering_template_ready = False
+
+  def _step(enabled, override, brake_pressed, gas_pressed, a_ego, accel_cmd):
+    ctrl.frame = 0  # hit frame % 2 == 0
+    act = structs.CarControl.Actuators(
+      accel=accel_cmd, jerk=0.0, torque=0.0, steeringAngleDeg=0.0,
+      longControlState=LongCtrlState.pid if enabled else LongCtrlState.off,
+    )
+    cc = structs.CarControl(
+      enabled=enabled, latActive=False, longActive=enabled and not override,
+      actuators=act,
+      cruiseControl=structs.CarControl.CruiseControl(override=override),
+      hudControl=structs.CarControl.HUDControl(setSpeed=20.0, leadDistanceBars=2),
+    )
+    cs = SimpleNamespace(
+      out=SimpleNamespace(
+        vEgo=10.0, vEgoRaw=10.0, aEgo=a_ego,
+        brakePressed=brake_pressed, gasPressed=gas_pressed,
+        brakeHoldActive=False, parkingBrake=False,
+        cruiseState=SimpleNamespace(available=True, standstill=False, speed=20.0),
+        steeringPressed=False, steeringAngleDeg=0.0, steeringTorque=0.0,
+        leftBlinker=False, rightBlinker=False, canValid=True, gearShifter="drive",
+        wheelSpeeds=SimpleNamespace(fl=10.0, fr=10.0, rl=10.0, rr=10.0),
+        carrotCruise=0,
+      ),
+      softHoldActive=0,
+      paddle_button_prev=0,
+      paddle_hold_frames=0,
+      stock_adopt_pending=False,
+      scc_control={"ACC_ObjRelSpd": 0.0, "InfoDisplay": 0},
+      canfdSccHoldActive=False,
+      lfa_alt=None,
+      lfa=None,
+      lfahda_cluster=None,
+      lkas11=None,
+      adrv_0x161=None,
+      adrv_0x200=None,
+      adrv_0x1ea=None,
+      ccnc_0x162=None,
+      mdps=None,
+      steer_touch_2af=None,
+      radarState=None,
+      modelV2=None,
+      is_metric=True,
+      button_states={},
+      left_lane_warning=0,
+      right_lane_warning=0,
+      can_nanos=0,
+      aprk_stock_nanos=0,
+      aprk_ack_nanos=0,
+      blinker_switch_active=False,
+    )
+    ctrl.update(cc.as_reader(), cs, 0)
+
+  # 1) Same-sign brake release: override=True -> released with aEgo=-1.23, accel=-1.36 seeds -1.23 (no 0.0 drop)
+  _step(True, True, True, False, -1.23, -1.36)
+  assert ctrl.accel_value_last == 0.0
+  _step(True, False, False, False, -1.23, -1.36)
+  assert captured[-1][2] == pytest.approx(-1.23)
+
+  # 1b) Disengage (enabled=False) -> re-engage seeds same-sign aEgo=-1.0
+  _step(False, False, True, False, -1.0, -1.2)
+  assert ctrl.accel_value_last == 0.0
+  _step(True, False, False, False, -1.0, -1.2)
+  assert captured[-1][2] == pytest.approx(-1.0)
+
+  # 2) Same-sign gas release: override=True -> False with aEgo=+0.99, accel=+0.95 seeds +0.95
+  _step(True, True, False, True, 0.99, 0.95)
+  _step(True, False, False, False, 0.99, 0.95)
+  assert captured[-1][2] == pytest.approx(0.95)
+
+  # 3) Opposite-sign gas-to-brake: aEgo=+0.69, accel=-2.69 clamps seed to 0.0 and boosts catch-up jerk_l >= 2.2
+  _step(True, True, False, True, 0.69, -2.69)
+  _step(True, False, False, False, 0.69, -2.69)
+  assert captured[-1][2] == pytest.approx(0.0)
+  assert captured[-1][4] >= 2.2

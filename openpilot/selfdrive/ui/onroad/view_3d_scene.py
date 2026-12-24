@@ -507,10 +507,41 @@ class View3dScene:
     if alpha <= 0.02:
       return
 
+    is_compact = float(rect.width) < 900.0
+    if is_compact:
+      font_size = 20
+      icon_sz = 32.0
+      badge_h = 46.0
+      pad_l, gap, pad_r = 12.0, 8.0, 14.0
+      border_w = 2.0
+      min_w = 150.0
+    else:
+      font_size = 38
+      icon_sz = 52.0
+      badge_h = 78.0
+      pad_l, gap, pad_r = 18.0, 14.0, 24.0
+      border_w = 3.0
+      min_w = 260.0
+
+    text = "신호 정차" if is_red else "신호 출발"
+    font = None
+    text_w = len(text) * font_size * 0.72
+    text_h = float(font_size)
+    try:
+      from openpilot.system.ui.lib.application import gui_app, FontWeight
+      from openpilot.system.ui.lib import text_measure
+      font = gui_app.font(FontWeight.BOLD)
+      ts = text_measure.measure_text_cached(font, text, font_size)
+      if ts is not None and float(ts.x) > 0.0:
+        text_w = float(ts.x)
+      if ts is not None and float(ts.y) > 0.0:
+        text_h = float(ts.y)
+    except Exception:
+      pass
+
     cx = float(rect.x + rect.width * 0.5)
     cy = float(rect.y + min(rect.height * 0.25, 260.0))
-    badge_w = min(150.0, rect.width * 0.24)
-    badge_h = 50.0
+    badge_w = float(np.clip(pad_l + icon_sz + gap + text_w + pad_r, min_w, float(rect.width) * 0.40))
     rx = cx - badge_w / 2
     ry = cy - badge_h / 2
 
@@ -526,16 +557,15 @@ class View3dScene:
     bg_col = rl.Color(16, 22, 30, int(230 * alpha))
     border_col = rl.Color(255, 60, 60, int(200 * alpha)) if is_red else rl.Color(50, 220, 90, int(200 * alpha))
     rl.draw_rectangle_rounded(rl.Rectangle(rx, ry, badge_w, badge_h), 0.55, 8, bg_col)
-    rl.draw_rectangle_rounded_lines_ex(rl.Rectangle(rx, ry, badge_w, badge_h), 0.55, 8, 2.0, border_col)
+    rl.draw_rectangle_rounded_lines_ex(rl.Rectangle(rx, ry, badge_w, badge_h), 0.55, 8, border_w, border_col)
 
-    lamp_x = rx + 28.0
+    lamp_x = rx + pad_l + icon_sz * 0.5
     lamp_y = cy
     icon = self._traffic_red_icon if is_red else self._traffic_green_icon
     icon_drawn = False
     icon_w = getattr(icon, 'width', None)
     if icon is not None and isinstance(icon_w, (int, float)) and icon_w > 0:
       try:
-        icon_sz = 34.0
         rl.draw_texture_pro(
           icon,
           rl.Rectangle(0, 0, icon.width, icon.height),
@@ -550,16 +580,18 @@ class View3dScene:
       glow_col = rl.Color(255, 40, 40, int(80 * alpha)) if is_red else rl.Color(40, 240, 80, int(80 * alpha))
       core_col = rl.Color(255, 45, 45, int(255 * alpha)) if is_red else rl.Color(40, 230, 80, int(255 * alpha))
       hi_col = rl.Color(255, 200, 200, int(220 * alpha)) if is_red else rl.Color(200, 255, 210, int(220 * alpha))
-      rl.draw_circle(int(lamp_x), int(lamp_y), 19.0, glow_col)
-      rl.draw_circle(int(lamp_x), int(lamp_y), 14.0, core_col)
-      rl.draw_circle(int(lamp_x - 3), int(lamp_y - 3), 4.5, hi_col)
+      r_glow = icon_sz * 0.52
+      r_core = icon_sz * 0.40
+      rl.draw_circle(int(lamp_x), int(lamp_y), r_glow, glow_col)
+      rl.draw_circle(int(lamp_x), int(lamp_y), r_core, core_col)
+      rl.draw_circle(int(lamp_x - r_core * 0.22), int(lamp_y - r_core * 0.22), r_core * 0.30, hi_col)
 
     try:
-      from openpilot.system.ui.lib.application import gui_app, FontWeight
-      font = gui_app.font(FontWeight.BOLD)
-      text = "신호 정차" if is_red else "신호 출발"
+      if font is None:
+        from openpilot.system.ui.lib.application import gui_app, FontWeight
+        font = gui_app.font(FontWeight.BOLD)
       text_col = rl.Color(255, 110, 110, int(255 * alpha)) if is_red else rl.Color(90, 240, 120, int(255 * alpha))
-      rl.draw_text_ex(font, text, rl.Vector2(rx + 52.0, cy - 10.0), 19, 0, text_col)
+      rl.draw_text_ex(font, text, rl.Vector2(rx + pad_l + icon_sz + gap, cy - text_h * 0.5), font_size, 0, text_col)
     except Exception:
       pass
 

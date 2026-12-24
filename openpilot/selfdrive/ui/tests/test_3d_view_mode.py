@@ -17,7 +17,7 @@ def mock_gui_app(monkeypatch):
   monkeypatch.setattr("openpilot.system.ui.lib.text_measure.measure_text_cached", lambda font, text, size: rl.Vector2(len(str(text)) * 10, 30))
   monkeypatch.setattr("openpilot.selfdrive.ui.onroad.view_3d_button.measure_text_cached", lambda font, text, size: rl.Vector2(len(str(text)) * 10, 30))
   for fn in ("draw_text_ex", "draw_rectangle_rounded", "draw_rectangle_rounded_lines_ex",
-            "draw_ellipse", "draw_triangle", "draw_circle", "draw_rectangle", "draw_rectangle_lines",
+            "draw_ellipse", "draw_triangle", "draw_circle", "draw_circle_lines", "draw_rectangle", "draw_rectangle_lines",
             "draw_ring", "draw_ring_lines", "draw_circle_sector", "draw_circle_sector_lines",
             "draw_rectangle_gradient_v", "draw_ellipse_lines", "draw_line_ex", "draw_texture_pro"):
     monkeypatch.setattr(rl, fn, lambda *args, **kwargs: None)
@@ -610,12 +610,14 @@ def test_traffic_light_badge_on_stopping(monkeypatch):
   from openpilot.selfdrive.ui.onroad import view_3d_scene, view_3d_draw
 
   rects_drawn = []
+  texts_drawn = []
   monkeypatch.setattr(view_3d_scene, "draw_polygon_solid", lambda pts, col: None)
   monkeypatch.setattr(view_3d_draw, "draw_vehicle_rear", lambda *a, **k: None)
   monkeypatch.setattr(view_3d_draw, "draw_steering_wheel", lambda *a, **k: None)
   monkeypatch.setattr(view_3d_draw, "draw_windshield_frame", lambda *a, **k: None)
   import pyray as rl
   monkeypatch.setattr(rl, "draw_rectangle_rounded", lambda rec, *a, **k: rects_drawn.append(rec))
+  monkeypatch.setattr(rl, "draw_text_ex", lambda _f, txt, _pos, fsz, *_a: texts_drawn.append((str(txt), float(fsz))))
 
   scene = view_3d_scene.View3dScene(view_3d_scene.C3_SIZES)
   r = _scene_renderer()
@@ -634,12 +636,19 @@ def test_traffic_light_badge_on_stopping(monkeypatch):
                           longitudinalPlan=SimpleNamespace(trafficState=1, xState='e2eStop'))
   for i in range(15):
     rects_drawn.clear()
+    texts_drawn.clear()
     scene.draw(r, sm_stop, C3_RECT, True, now=0.1 + i * 0.05)
   assert scene._traffic_light_alpha > 0.8
-  # Badge rectangle drawn in upper portion of screen
-  badge = [rec for rec in rects_drawn if rec.width <= 250.0 and rec.height == 50.0]
+  # Enlarged badge rectangle drawn in upper portion of screen with >= 34px font on C3X
+  badge = [rec for rec in rects_drawn if rec.width >= 260.0 and rec.height == 78.0]
   assert len(badge) >= 1
   assert badge[0].y < C3_RECT.height * 0.25
+  assert any(txt == "신호 정차" and fsz >= 34.0 for txt, fsz in texts_drawn)
+
+  # 3) Overhead 4-lamp pill countdown text is scaled cleanly (>= 28px on C3X)
+  texts_drawn.clear()
+  view_3d_draw.draw_overhead_traffic_light_4lamp(C3_RECT.width * 0.5, 220.0, 180.0, 'red', 25.0, 12, True)
+  assert any("25m" in txt and fsz >= 28.0 for txt, fsz in texts_drawn)
 
 
 def test_draw_vehicle_rear_uses_lead_car_png_texture_and_ground_glow(monkeypatch):
@@ -1735,7 +1744,7 @@ def test_vr_and_3d_mode_stock_navi_speed_camera_and_overspeed_warning(monkeypatc
   monkeypatch.setattr(
     view_3d_draw,
     "draw_speed_camera_sign",
-    lambda cx, cy, r, limit, dist, over, is_night, **k: cam_calls.append((int(limit), float(dist), bool(over), float(r))),
+    lambda cx, cy, r, limit, dist, over, is_night, **k: cam_calls.append((int(limit), float(dist), bool(over), float(r), float(cx))),
   )
   grad_calls = []
   monkeypatch.setattr(
@@ -1759,6 +1768,8 @@ def test_vr_and_3d_mode_stock_navi_speed_camera_and_overspeed_warning(monkeypatc
   vr = ViewVrScene(is_compact=False)
   vr.draw(renderer, sm, C3_RECT, is_night=False, now=10.0)
   assert len(cam_calls) == 1 and cam_calls[0][0] == 60 and cam_calls[0][2] is True
+  # Speed camera sign placed left of center (clears top-left clock >= 20% and avoids right mirror < 45%)
+  assert C3_RECT.width * 0.20 <= cam_calls[0][4] < C3_RECT.width * 0.45
   assert vr._last_road_color is not None and vr._last_road_color[0] > vr._last_road_color[2] + 10
 
   # Non-camera ordinary speed limit (speedLimitDistance == 0.0) must NOT flash or draw camera sign
@@ -1784,6 +1795,7 @@ def test_vr_and_3d_mode_stock_navi_speed_camera_and_overspeed_warning(monkeypatc
 
   r3d._draw_road_markers_carrot(sm)
   assert len(cam_calls) == 1 and cam_calls[0][:3] == (60, 85.0, True)
+  assert 1920.0 * 0.20 <= cam_calls[0][4] < 1920.0 * 0.45
   assert any(r > 200 and r > g + 100 for r, g, _b, _a in grad_calls)
 
 

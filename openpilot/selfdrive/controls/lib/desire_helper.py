@@ -136,7 +136,7 @@ class DesireHelper:
     # params
     self.laneChangeNeedTorque = 0
     self.laneChangeBsd = 0
-    self.laneLineCheck = 0
+    self.laneLineCheck = 2
     self.laneChangeDelay = 0.0
     self.blinkerLatchedTurn = 0.0  # m/s, 0 = off
     self.laneChangeLeverWait = False
@@ -465,8 +465,8 @@ class DesireHelper:
 
     # compute available (include BSD+object)
     if self.laneLineCheck >= 1:
-      left_line_ok = self.left.lane_line_info_mod in (0, 5)
-      right_line_ok = self.right.lane_line_info_mod in (0, 5)
+      left_line_ok = (self.left.lane_line_info_mod in (0, 5)) and (self.left.lane_line_info_raw // 10 != 2)
+      right_line_ok = (self.right.lane_line_info_mod in (0, 5)) and (self.right.lane_line_info_raw // 10 != 2)
     else:
       # Hyundai lane color: 0 none, 1 white, 2 yellow, 3 blue. Only yellow blocks a lane change.
       left_line_ok = self.left.lane_line_info_raw // 10 != 2

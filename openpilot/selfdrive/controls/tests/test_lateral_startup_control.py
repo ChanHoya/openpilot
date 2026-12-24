@@ -17,7 +17,8 @@ from openpilot.selfdrive.selfdrived.vehicle_faults import inhibit_faulted_contro
 from opendbc.car.vehicle_model import VehicleModel
 from opendbc.car.interfaces import CarInterfaceBase
 from openpilot.selfdrive.controls.lib.carrot_cruise import candidate as carrot_cruise_candidate
-from openpilot.selfdrive.controls.lib.drive_helpers import clip_curvature, get_lag_adjusted_curvature, laneless_curvature_smooth_tau
+from openpilot.selfdrive.controls.lib.drive_helpers import (clip_curvature, get_lag_adjusted_curvature,
+                                                           laneless_curvature_smooth_tau, stabilize_low_speed_curvature)
 from openpilot.selfdrive.controls.lib.latcontrol import MIN_LATERAL_CONTROL_SPEED
 from openpilot.selfdrive.controls.lib.latcontrol_torque import LatControlTorque
 from openpilot.selfdrive.controls.lib.lateral_readiness import LateralStartupGate, lateral_vehicle_parameters
@@ -39,6 +40,7 @@ def control_fixture():
         'time': time, 'carrot_cruise_candidate': carrot_cruise_candidate,
         'clip_curvature': clip_curvature, 'get_lag_adjusted_curvature': get_lag_adjusted_curvature,
         'laneless_curvature_smooth_tau': laneless_curvature_smooth_tau,
+        'stabilize_low_speed_curvature': stabilize_low_speed_curvature,
         'resolve_vehicle_model_steer_ratio': resolve_vehicle_model_steer_ratio,
         'lateral_vehicle_parameters': lateral_vehicle_parameters,
         'set_lane_change_blinkers': set_lane_change_blinkers,
@@ -173,3 +175,38 @@ def test_laneless_low_speed_smooth_tau_damps_straight_wobble_only():
   assert 0.15 < mid_tau < 0.22
   assert laneless_curvature_smooth_tau(3.0, 0.020, 0.005) == pytest.approx(0.10)
   assert laneless_curvature_smooth_tau(3.0, 0.002, -0.020) == pytest.approx(0.10)
+  # Below 2.5 m/s crawl speed, damping stays high even at large curvatures to avoid whip/shake
+  assert laneless_curvature_smooth_tau(1.0, 0.030, 0.005) >= 0.30
+  assert laneless_curvature_smooth_tau(1.9, 0.015, 0.015) > 0.16
+
+
+def test_stabilize_low_speed_curvature_clamps_action_spikes_and_holds_standstill():
+  from openpilot.selfdrive.modeld.constants import ModelConstants
+  n = len(ModelConstants.T_IDXS)
+  # Seg 5 shape: straight road (kPlan ~ 0), direct-action spikes to -0.0303 at 2.25 m/s
+  straight_mv2 = NS(
+    orientation=NS(z=[0.0] * n),
+    orientationRate=NS(z=[0.0] * n),
+    velocity=NS(x=[2.25] * n),
+  )
+  clamped_straight = stabilize_low_speed_curvature(2.25, -0.0303, 0.0005, straight_mv2)
+  assert -0.008 <= clamped_straight <= 0.0
+
+  # Seg 36 shape: real slow turn (kPlan ~ -0.022), direct-action spikes to -0.051 at 2.55 m/s
+  yr_turn = -0.022 * 2.55
+  yaws_turn = [yr_turn * t for t in ModelConstants.T_IDXS]
+  turn_mv2 = NS(
+    orientation=NS(z=yaws_turn),
+    orientationRate=NS(z=[yr_turn] * n),
+    velocity=NS(x=[3.38] * n),
+  )
+  clamped_turn = stabilize_low_speed_curvature(2.55, -0.051, -0.020, turn_mv2)
+  assert -0.036 <= clamped_turn <= -0.015
+
+  # Standstill crawl (< 1.2 m/s) blends heavily toward current_curvature
+  held = stabilize_low_speed_curvature(0.5, -0.020, 0.002, straight_mv2)
+  assert abs(held - 0.002) < 0.002
+
+  # Above 4.5 m/s (16.2 km/h): exact identity
+  assert stabilize_low_speed_curvature(4.5, -0.051, 0.0, turn_mv2) == pytest.approx(-0.051)
+  assert stabilize_low_speed_curvature(15.0, -0.030, 0.0, straight_mv2) == pytest.approx(-0.030)

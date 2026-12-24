@@ -522,3 +522,31 @@ def test_seg15_sustained_right_curve_inner_line_relief():
   assert abs(curv - base) <= 0.25 * abs(base)
 
 
+def test_seg21_outer_lane_dropout_does_not_unwind_mid_corner():
+  from openpilot.selfdrive.controls.lib.drive_helpers import _lane_center_and_width
+
+  n = ModelConstants.IDX_N
+  lines = np.zeros((4, n), dtype=float)
+  # Seg 21 shape: right curve, outside left lane drops & stretches wide (-3.32m), inside right lane strong (+1.24m)
+  lines[1, :] = -3.32
+  lines[2, :] = 1.24
+  probs = np.array([0.04, 0.53, 0.98, 0.02], dtype=float)
+
+  res = _lane_center_and_width(lines, probs)
+  assert res is not None
+  y_center, lane_width, _ = res
+  # Must trust strong inside right lane (~1.24 - 1.60 = -0.36m), NOT stretched average (-1.04m)
+  assert y_center > -0.60
+  assert lane_width < 3.7
+
+  v_ego = 13.7  # ~49.3 km/h
+  base = 0.0112
+  yaws, rates, t_idxs = _make_trajectory(base, 0.0115, v_ego)
+  curv = compute_curve_inner_curvature_assist(
+    base, yaws, rates, t_idxs, v_ego, 0.3, 10.0,
+    lane_lines=lines, lane_line_probs=probs,
+  )
+  # Safe inside clearance (1.24m) on a holding right curve must NOT significantly unwind steering mid-corner
+  assert curv >= base - 0.0005
+
+

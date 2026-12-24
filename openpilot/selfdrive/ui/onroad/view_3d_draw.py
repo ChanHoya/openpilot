@@ -657,13 +657,14 @@ def draw_overhead_traffic_light_4lamp(cx: float, cy: float, width_px: float, lam
       text_rgb = (230, 235, 240)
 
     font = gui_app.font(FontWeight.BOLD)
-    f_size = 18
+    f_size = int(np.clip(round(tl_w * 0.21), 18, 34))
     ts = text_measure.measure_text_cached(font, label, f_size)
-    pad_x, pad_y = 9.0, 3.0
+    pad_x = max(10.0, f_size * 0.45)
+    pad_y = max(4.0, f_size * 0.18)
     pw = ts.x + pad_x * 2.0
     ph = ts.y + pad_y * 2.0
     px = cx - pw / 2.0
-    pill_cy = ry + tl_h + 18.0
+    pill_cy = ry + tl_h + ph * 0.5 + 8.0
     py = pill_cy - ph / 2.0
     _rounded(px, py, pw, ph, 0.45, _c(14, 18, 26, int(225 * alpha)), 6)
     rl.draw_rectangle_rounded_lines_ex(rl.Rectangle(px, py, pw, ph), 0.45, 6, 1.5, _c(*border_rgb, int(225 * alpha)))

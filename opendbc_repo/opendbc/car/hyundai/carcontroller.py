@@ -1,4 +1,5 @@
 from collections import deque
+import math
 
 import numpy as np
 from opendbc.car.hyundai.scalar import clip_float
@@ -159,11 +160,14 @@ def apply_steer_angle_limits_physics(desired_sw_deg: float,
   target_sw = clip_float(desired_sw_deg, -steer_sw_max_deg, steer_sw_max_deg)
   if v_ego < MID_SPEED_ANGLE_RATE_LIMIT_SPEED:
     # Keep low/mid-speed angle commands quieter without reducing LKAS_ANGLE_MAX_TORQUE.
-    # Allow the angle, but slow the arrival: 0~15 kph ramps 0.8->1.1 deg/tick,
-    # then 15~40 kph tapers 1.1->0.8 deg/tick. Above 40 kph, physics limits take over.
-    low_mid_speed_cap = float(np.interp(v_ego,
-                                        [0.0, LOW_SPEED_ANGLE_RATE_RAMP_SPEED, MID_SPEED_ANGLE_RATE_LIMIT_SPEED],
-                                        [0.8, 1.1, 0.8]))
+    # Allow the angle, but slow the arrival: 0~5.4 kph stays tight (0.35->0.55 deg/tick)
+    # to suppress standstill/creep shake, 5.4~15 kph ramps to 1.05 deg/tick, then
+    # 15~40 kph tapers 1.05->0.80 deg/tick. Above 40 kph, physics limits take over.
+    low_mid_speed_cap = float(np.interp(
+      v_ego,
+      [0.0, 1.5, LOW_SPEED_ANGLE_RATE_RAMP_SPEED, MID_SPEED_ANGLE_RATE_LIMIT_SPEED],
+      [0.35, 0.55, 1.05, 0.80],
+    ))
     max_sw_rate_deg_per_tick = min(max_sw_rate_deg_per_tick, low_mid_speed_cap)
 
   target_rw = target_sw / steer_ratio
@@ -180,7 +184,9 @@ def apply_steer_angle_limits_physics(desired_sw_deg: float,
   max_drw_per_tick_deg = float(np.degrees(max_drw_per_tick))
 
   err = abs(target_sw - last_sw_deg)
-  if err > 20.0:
+  if v_ego < 3.5 and err > 15.0:
+    max_sw_rate_deg_per_tick = min(max_sw_rate_deg_per_tick, 0.55)
+  elif err > 20.0:
     max_sw_rate_deg_per_tick = min(max_sw_rate_deg_per_tick, 1.0)
 
   # Once steering is in the large-angle region, do not make the return toward center wait on
@@ -218,6 +224,7 @@ class CarController(CarControllerBase):
 
     self.accel_last = 0
     self.accel_value_last = 0.0
+    self._canfd_scc_active_last = False
     self.display_lead_lateral = hyundaicanfd.DisplayLeadLateralFilter()
     self.canfd_stopping = (CanfdStopping()
                            if CP.flags & HyundaiFlags.CANFD and CP.openpilotLongitudinalControl else None)
@@ -766,6 +773,16 @@ class CarController(CarControllerBase):
           else:
             can_sends.extend(hyundaicanfd.create_fca_warning_light(self.CP, self.packer, self.CAN, self.frame))
         if self.frame % 2 == 0:
+          canfd_scc_active = bool(
+            CC.enabled
+            and not CC.cruiseControl.override
+            and not CS.out.brakePressed
+            and not CS.out.gasPressed
+            and CS.out.cruiseState.available
+            and CS.paddle_button_prev == 0
+            and getattr(CS, "paddle_hold_frames", 0) == 0
+            and not hyundaicanfd.longitudinal_interlock_active(CS)
+          )
           if self.CP.flags & HyundaiFlags.CAMERA_SCC.value:
             if CC.enabled:
               CS.stock_adopt_pending = False
@@ -773,20 +790,37 @@ class CarController(CarControllerBase):
             # stock cruise hand-over (carstate._update_stock_adopt): send nothing, so panda keeps forwarding the camera's
             # cruising SCC until openpilot engages
             if not getattr(CS, "stock_adopt_pending", False):
+              if canfd_scc_active and not self._canfd_scc_active_last:
+                a_ego_seed = float(CS.out.aEgo) if math.isfinite(float(CS.out.aEgo)) else 0.0
+                self.accel_value_last = clip_float(a_ego_seed, min(0.0, float(accel)), max(0.0, float(accel)))
+              if (
+                canfd_scc_active
+                and not stopping
+                and actuators.longControlState == LongCtrlState.pid
+                and accel < -0.5
+                and (self.accel_value_last - accel) > 0.35
+              ):
+                catchup_jerk_l = float(np.interp(self.accel_value_last - accel, [0.35, 1.5], [2.2, 4.5]))
+                self.hyundai_jerk.jerk_l = min(CANFD_JERK_LIMIT_MAX, max(self.hyundai_jerk.jerk_l, catchup_jerk_l))
               msg, self.accel_value_last = hyundaicanfd.create_acc_control_scc2(
                 self.packer, self.CAN, CC.enabled, self.accel_value_last, accel, stopping, CC.cruiseControl.override,
                 set_speed_in_units, hud_control, self.hyundai_jerk, CS, self.canfd_stopping, hud_lateral=hud_lateral,
               )
+              self._canfd_scc_active_last = canfd_scc_active
             if msg is not None:
               can_sends.append(msg)
             can_sends.extend(hyundaicanfd.create_tcs_messages(self.packer, self.CAN, CS)) # for sorento SCC radar...
           else:
+            if canfd_scc_active and not self._canfd_scc_active_last:
+              a_ego_seed = float(CS.out.aEgo) if math.isfinite(float(CS.out.aEgo)) else 0.0
+              self.accel_value_last = clip_float(a_ego_seed, min(0.0, float(accel)), max(0.0, float(accel)))
             msg, self.accel_value_last = hyundaicanfd.create_acc_control(
               self.packer, self.CAN, CC.enabled, self.accel_last, accel, stopping,
               CC.cruiseControl.override, set_speed_in_units, hud_control,
               self.hyundai_jerk.jerk_u, self.hyundai_jerk.jerk_l, CS, self.canfd_stopping,
               accel_value_last=self.accel_value_last,
             )
+            self._canfd_scc_active_last = canfd_scc_active
             can_sends.append(msg)
             self.accel_last = accel
       else:

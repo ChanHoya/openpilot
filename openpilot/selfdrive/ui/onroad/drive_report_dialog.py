@@ -172,10 +172,10 @@ class DriveReportMiniHud:
       return self.rect
 
     s = max(0.35, min(viewport.width / BASE_W, viewport.height / BASE_H))
-    box_w = min(viewport.width * 0.38, 700.0 * s)
-    box_h = min(viewport.height * 0.36, 288.0 * s)
-    margin_r = 24.0 * s
-    margin_b = 20.0 * s
+    box_w = min(viewport.width * 0.30, 560.0 * s)
+    box_h = min(viewport.height * 0.34, 272.0 * s)
+    margin_r = 6.0 * s
+    margin_b = 12.0 * s
 
     x = viewport.x + viewport.width - box_w - margin_r
     y = viewport.y + viewport.height - box_h - margin_b
@@ -192,12 +192,12 @@ class DriveReportMiniHud:
     now = time.monotonic() if now_t is None else float(now_t)
     pulse = 0.35 + 0.65 * (0.5 + 0.5 * math.sin(now * 9.0))
 
-    pad_x = 18.0 * s
-    pad_y = 14.0 * s
+    pad_x = 14.0 * s
+    pad_y = 12.0 * s
     inner_h = box_h - 2.0 * pad_y
-    row_gap = 6.0 * s
+    row_gap = 5.0 * s
     row_h = (inner_h - 3.0 * row_gap) / 4.0
-    icon_sz = min(row_h - 6.0 * s, 48.0 * s)
+    icon_sz = min(row_h - 6.0 * s, 44.0 * s)
 
     self._last_draw_state = []
     for idx, (key, default_label, icon_path, active_col) in enumerate(self._ROW_SPECS):
@@ -230,7 +230,7 @@ class DriveReportMiniHud:
         tint = rl.Color(255, 255, 255, tint_alpha)
         fb_col = active_col
         text_col = TEXT_PRIMARY
-        font_sz = max(18, int(round(38 * s)))
+        font_sz = max(18, int(round(36 * s)))
         weight = FontWeight.BOLD
       else:
         rl.draw_circle(
@@ -243,13 +243,13 @@ class DriveReportMiniHud:
         tint = rl.Color(125, 132, 145, tint_alpha)
         fb_col = rl.Color(110, 118, 130, 120)
         text_col = rl.Color(145, 155, 172, 165)
-        font_sz = max(17, int(round(35 * s)))
+        font_sz = max(17, int(round(33 * s)))
         weight = FontWeight.MEDIUM
 
       self._icons.draw(icon_path, icon_x, icon_y, icon_sz, fb_col, tint=tint)
 
       row_text = f"{label} {time_text}({pct:.1f}%)"
-      text_x = icon_x + icon_sz + 16.0 * s
+      text_x = icon_x + icon_sz + 12.0 * s
       text_w = max(40.0, (x + box_w - pad_x) - text_x)
       gui_label(
         rl.Rectangle(text_x, row_y, text_w, row_h),

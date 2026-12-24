@@ -354,8 +354,9 @@ def test_mini_hud_blinks_active_channel_and_dims_inactive(mock_raylib):
   mock_raylib.textures.clear()
   mock_raylib.label_sizes.clear()
   rect = hud.render(rl.Rectangle(0, 0, 2160, 1080), live_stats, now_t=0.0)
-  assert rect.x > 2160 * 0.60 and rect.y > 700
-  assert rect.width <= 710.0
+  assert rect.x >= 2160 * 0.72 and rect.y > 700
+  assert rect.width <= 570.0
+  assert 2160.0 - (rect.x + rect.width) <= 12.0
   mini_sizes = dict(mock_raylib.label_sizes)
   assert mini_sizes["자동주행 02분05초(62.5%)"] >= 36
   assert mini_sizes["수동조향 00분30초(15.0%)"] >= 33

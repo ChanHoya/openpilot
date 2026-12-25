@@ -92,25 +92,66 @@ LANELESS_LOW_SPEED_SMOOTH_BP_MS = (3.0, 30.0 / 3.6)  # ~11..30 km/h
 LANELESS_LOW_SPEED_CURV_BP = (0.006, 0.015)          # 1/m (R ~ 167..67 m): full damping straight, 0 on turns
 
 
-def laneless_curvature_smooth_tau(v_ego: float, target_curvature: float, prev_curvature: float) -> float:
+def _weak_lane_continuity_weight(model_v2) -> float:
+  """Return [0, 1] weight when near lane confidence is low and no lane change is active."""
+  if model_v2 is None:
+    return 0.0
+  try:
+    meta = getattr(model_v2, "meta", None)
+    if meta is not None:
+      lc_state = getattr(meta, "laneChangeState", 0)
+      lc_raw = getattr(lc_state, "raw", lc_state)
+      if lc_raw not in (0, "off", None):
+        return 0.0
+      desire = getattr(meta, "desire", 0)
+      desire_raw = getattr(desire, "raw", desire)
+      if desire_raw not in (0, "none", None):
+        return 0.0
+    lane_probs = getattr(model_v2, "laneLineProbs", None)
+    if lane_probs is None or len(lane_probs) < 3:
+      return 0.0
+    p_l = float(lane_probs[1])
+    p_r = float(lane_probs[2])
+    if not (math.isfinite(p_l) and math.isfinite(p_r)):
+      return 0.0
+    max_lane_prob = max(p_l, p_r)
+    return float(np.interp(max_lane_prob, [0.15, 0.40], [1.0, 0.0]))
+  except (TypeError, ValueError, AttributeError, IndexError):
+    return 0.0
+
+
+def laneless_curvature_smooth_tau(v_ego: float, target_curvature: float, prev_curvature: float, model_v2=None) -> float:
   speed_weight = float(np.interp(v_ego, LANELESS_LOW_SPEED_SMOOTH_BP_MS, [1.0, 0.0]))
   crawl_extra = float(np.interp(v_ego, [0.5, 2.5], [0.28, 0.0])) if v_ego < 2.5 else 0.0
-  if speed_weight <= 0.0 and crawl_extra <= 0.0:
+  weak_extra = 0.0
+  if model_v2 is not None and math.isfinite(float(v_ego)) and v_ego < 12.0:
+    weak_lane_w = _weak_lane_continuity_weight(model_v2)
+    if weak_lane_w > 0.0:
+      weak_speed_w = float(np.interp(v_ego, [9.0, 12.0], [1.0, 0.0]))
+      weak_extra = 0.10 * weak_lane_w * weak_speed_w
+  if speed_weight <= 0.0 and crawl_extra <= 0.0 and weak_extra <= 0.0:
     return LANELESS_CURVATURE_SMOOTH_TAU
   curv_mag = max(abs(float(target_curvature)), abs(float(prev_curvature)))
   straight_weight = float(np.interp(curv_mag, LANELESS_LOW_SPEED_CURV_BP, [1.0, 0.0]))
-  return LANELESS_CURVATURE_SMOOTH_TAU + max(LANELESS_LOW_SPEED_SMOOTH_EXTRA_TAU * speed_weight * straight_weight, crawl_extra)
+  return LANELESS_CURVATURE_SMOOTH_TAU + max(LANELESS_LOW_SPEED_SMOOTH_EXTRA_TAU * speed_weight * straight_weight, crawl_extra, weak_extra)
 
 
 def stabilize_low_speed_curvature(v_ego: float, target_curvature: float, current_curvature: float, model_v2=None) -> float:
-  """Clamp low-speed direct-action curvature spikes against model plan curvature and damp near standstill."""
+  """Clamp low-speed and weak-lane direct-action curvature spikes against model plan curvature."""
   target = float(target_curvature)
   if not math.isfinite(target):
     return float(current_curvature) if math.isfinite(float(current_curvature)) else 0.0
-  if not math.isfinite(float(v_ego)) or v_ego >= 4.5:
+  if not math.isfinite(float(v_ego)):
     return target
 
   v_safe = max(0.0, float(v_ego))
+  weak_lane_w = _weak_lane_continuity_weight(model_v2) if v_safe < 13.0 else 0.0
+  weak_speed_w = float(np.interp(v_safe, [9.5, 13.0], [1.0, 0.0])) if v_safe < 13.0 else 0.0
+  weak_eff_w = weak_lane_w * weak_speed_w
+
+  if v_safe >= 4.5 and weak_eff_w <= 0.0:
+    return target
+
   if model_v2 is not None:
     try:
       orient = getattr(model_v2, "orientation", None)
@@ -128,10 +169,19 @@ def stabilize_low_speed_curvature(v_ego: float, target_curvature: float, current
             v_ref = max(v_ref, min(vx_03 / 1.04, v_ref * 1.35))
         k_plan = float(get_curvature_from_plan(yaws, yrates, ModelConstants.T_IDXS, v_ref, 0.3))
         if math.isfinite(k_plan):
-          base_dev = float(np.interp(v_safe, [1.5, 3.0, 4.5], [0.005, 0.009, 0.20]))
-          rel_dev = float(np.interp(v_safe, [1.5, 4.5], [0.25, 1.0])) * abs(k_plan)
-          max_dev = base_dev + rel_dev
-          target = float(np.clip(target, k_plan - max_dev, k_plan + max_dev))
+          if v_safe < 4.5:
+            base_dev = float(np.interp(v_safe, [1.5, 3.0, 4.5], [0.005, 0.009, 0.016]))
+            rel_dev = float(np.interp(v_safe, [1.5, 4.5], [0.25, 0.55])) * abs(k_plan)
+            max_dev = base_dev + rel_dev
+            target = float(np.clip(target, k_plan - max_dev, k_plan + max_dev))
+          if weak_eff_w > 0.0:
+            weak_base_dev = float(np.interp(v_safe, [3.0, 7.0, 12.0], [0.006, 0.0045, 0.0030]))
+            weak_max_dev = weak_base_dev + 0.45 * abs(k_plan)
+            clamped_weak = float(np.clip(target, k_plan - weak_max_dev, k_plan + weak_max_dev))
+            if (clamped_weak * k_plan) < 0.0 and abs(k_plan) > 0.0030:
+              opp_lim = 0.0020
+              clamped_weak = math.copysign(min(abs(clamped_weak), opp_lim), clamped_weak)
+            target = (1.0 - weak_eff_w) * target + weak_eff_w * clamped_weak
     except (TypeError, ValueError, AttributeError, IndexError):
       pass
 
@@ -581,7 +631,12 @@ def compute_laneless_center_assist(base_curvature: float, v_ego: float, adjust_p
   if abs(y_center) <= deadzone:
     return base
 
-  boundary_w = float(np.interp(abs(y_center), [0.45, 0.95], [0.0, 1.0])) * float(np.interp(lane_conf, [0.65, 0.85], [0.0, 1.0]))
+  boundary_curve_gate = float(np.interp(curv_mag, [0.0006, 0.0015], [1.0, 0.0]))
+  boundary_w = (
+    float(np.interp(abs(y_center), [0.45, 0.95], [0.0, 1.0]))
+    * float(np.interp(lane_conf, [0.65, 0.85], [0.0, 1.0]))
+    * boundary_curve_gate
+  )
   max_excess = 0.35 + 0.50 * boundary_w
   excess_drift = math.copysign(min(abs(y_center) - deadzone, max_excess), y_center)
   adjust_strength = adjust * 0.01
@@ -599,6 +654,11 @@ def compute_laneless_center_assist(base_curvature: float, v_ego: float, adjust_p
   max_lat_accel = 0.08 * (adjust_strength / 0.10) + 0.27 * boundary_w
   max_delta = min(max_lat_accel / max(v_ego ** 2, 25.0), 0.0012 + 0.0016 * boundary_w)
   delta_kappa = float(np.clip(delta_kappa_target, -max_delta, max_delta))
+  if abs(base) > 0.0008 and (delta_kappa * base) < 0.0:
+    oppose_cap = float(np.interp(abs(base), [0.0008, 0.0016], [max_delta, 0.50 * abs(base)]))
+    if abs(base) >= 0.0010:
+      oppose_cap = min(oppose_cap, abs(base))
+    delta_kappa = math.copysign(min(abs(delta_kappa), oppose_cap), delta_kappa)
 
   return float(base + delta_kappa)
 

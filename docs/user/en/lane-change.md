@@ -178,15 +178,15 @@ OpenCV is included with the update and installed automatically during normal dev
 
 The BSD classifier preserves the annotated area's aspect ratio by padding it to a square input. Its three outputs distinguish no nearby vehicle, a blind-spot threat, and a distant/rear vehicle; only the blind-spot-threat class activates camera BSD.
 
-### `LaneLineCheck` — lane-marking handling
+### `LaneLineCheck` — lane-marking handling (default `2`)
 
 | Value | Behavior |
 |---:|---|
 | `0` | Use lane-color information supplied by the vehicle and block yellow markings |
-| `1` | Judge using broken/solid marking types |
-| `2` | Judge using marking types, but allow driver steering torque to override a solid-line block |
+| `1` | Judge using broken/solid marking types and yellow markings |
+| `2` | Judge using marking types and yellow markings; allow driver steering torque to override a non-yellow solid-line block when no side object is detected |
 
-ATC has no extra one-second wait after detecting a solid line. When a new lane opens on the right, `0` blocks yellow markings but can allow an automatic lane change at a white solid line or a marking of unknown color if other conditions are met. Both `1` and `2` block automatic starts at solid lines. When the marking becomes dashed, ATC still checks the marking and surrounding traffic for about 0.2 seconds.
+ATC has no extra one-second wait after detecting a solid line. When a new lane opens on the right, `0` blocks yellow markings but can allow an automatic lane change at a white solid line or a marking of unknown color if other conditions are met. Both `1` and `2` block automatic starts at solid and yellow lines, and torque override under `2` applies only to non-yellow solid lines with no detected side object. When the marking becomes dashed, ATC still checks the marking and surrounding traffic for about 0.2 seconds.
 
 Right ATC applies the same setting to a new lane that opens after a lane change. It must confirm the previous crossing and completion, detect the rightmost lane again, and recheck traffic and blind spots as the new lane opens. An opening that remains visible from the previous maneuver does not count as a new one.
 

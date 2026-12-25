@@ -850,9 +850,15 @@ class DesireHelper:
               # 차선변경 시작 조건:
               # - side.lane_change_available는 BSD+object 포함(요구사항)
               # - 하지만 BSD 중에도 torque override 허용해야 하므로, BSD 분기를 별도로 둠(원본 동작 유지)
-              # LaneLineCheck=2: 실선에서도 토크 override 허용
-              solid_line_blocked = (self.laneLineCheck >= 2) and (not side.lane_change_available_geom) and \
-                                   (side.lane_available or side.edge_available)
+              # LaneLineCheck=2: 흰색 실선에서만 토크 override 허용 (노란 중앙선 및 측면 객체 감지 시 차단)
+              is_yellow_line = (side.lane_line_info_raw // 10 == 2)
+              solid_line_blocked = (
+                (self.laneLineCheck >= 2)
+                and (not side.lane_change_available_geom)
+                and (side.lane_available or side.edge_available)
+                and (not is_yellow_line)
+                and (not side.side_object_detected)
+              )
               block_released = side.lane_change_available_released
               # A BSD/radar release must not start pure ATC unless ATC was armed at a last lane.
               # Driver blinkers retain the existing retry behavior.

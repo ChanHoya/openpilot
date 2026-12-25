@@ -392,3 +392,41 @@ def test_apply_steer_angle_limits_physics_low_speed_and_reengage_damping():
   assert abs(step_unwind - 100.0) >= 1.4
 
 
+def test_blinker_brief_mild_torque_brush_does_not_slam_deep_yield(monkeypatch):
+  controller, cs, cc, _ = setup_controller(monkeypatch)
+  controller.lkas_max_torque = 250
+  cs.out.rightBlinker = True
+  cs.out.steeringPressed = True
+  cs.out.steeringTorque = -260  # 1.04x threshold: brief mild reaction brush
+  for _ in range(3):
+    step(controller, cs, cc)
+  assert controller.override_deep_yield_cap > 200.0
+
+
+def test_canfd_non_camera_scc_applies_catchup_jerk_l(monkeypatch):
+  controller, cs, cc, _ = setup_controller(monkeypatch, camera=False)
+  controller.hyundai_jerk.params.get_float = lambda _k: 0.0
+  monkeypatch.setattr(hyundaicanfd, "create_ccnc_messages", lambda *a, **kw: [])
+  monkeypatch.setattr(hyundaicanfd, "create_fca_warning_light", lambda *a, **kw: [])
+  monkeypatch.setattr(hyundaicanfd, "create_acc_control", lambda *a, **kw: (None, -1.5))
+  controller.CP.openpilotLongitudinalControl = True
+  cc.longActive = True
+  cc.actuators.longControlState = carcontroller.LongCtrlState.pid
+  cc.actuators.accel = -1.5
+  cc.actuators.aTarget = -1.5
+  cc.actuators.jerk = -0.2
+  cs.out.aEgo = 0.0
+  cs.out.brakePressed = False
+  cs.out.gasPressed = False
+  cs.out.cruiseState.available = True
+  cs.paddle_button_prev = 0
+  cs.paddle_hold_frames = 0
+  cs.scc_control = {"ACC_ObjRelSpd": 0.0, "InfoDisplay": 0}
+  cs.softHoldActive = 0
+  controller._canfd_scc_active_last = True
+  controller.accel_value_last = 0.0
+  controller.frame = 2
+  step(controller, cs, cc)
+  assert controller.hyundai_jerk.jerk_l >= 4.4
+
+

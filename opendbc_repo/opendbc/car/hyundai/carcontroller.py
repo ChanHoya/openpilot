@@ -538,7 +538,7 @@ class CarController(CarControllerBase):
       # Hold reduced authority until driver torque stays below 60% for 0.2 s, or bounded sub-threshold for 1.0 s.
       self.override_release_frames = self.override_release_frames + 1 if torque_ratio < 0.6 else 0
       self.override_soft_release_frames = (
-        self.override_soft_release_frames + 1 if (torque_ratio < 0.82 and raw_torque_ratio < 0.90) else 0
+        self.override_soft_release_frames + 1 if (torque_ratio < 0.88 and raw_torque_ratio < 0.94) else 0
       )
       if (self.override_release_frames >= int(0.2 / DT_CTRL) or
           self.override_soft_release_frames >= OVERRIDE_UNLATCH_MAX_FRAMES):
@@ -570,8 +570,8 @@ class CarController(CarControllerBase):
 
       # During recovery, taper the rate down under residual torque without freezing below threshold.
       torque_delta = (
-        base_rate_up * float(np.interp(torque_ratio, [0.6, 0.85], [1.0, 0.20]))
-        if raw_torque_ratio < 0.90 else 0.0
+        base_rate_up * float(np.interp(torque_ratio, [0.6, 0.90], [1.0, 0.20]))
+        if raw_torque_ratio < 0.94 else 0.0
       )
     self.lkas_max_torque = clip_float(self.lkas_max_torque + torque_delta, self.params.ANGLE_MIN_TORQUE, angle_torque_cap)
 
@@ -627,9 +627,12 @@ class CarController(CarControllerBase):
                     self.steer_handover.state, self.steer_handover.effort or 0.0,
                     self.steer_handover.error, self.lkas_max_torque, steering_authority)
       if CC.latActive:
+        blinker_override = blinker_active and (
+          raw_torque_ratio >= 1.15 or self.steering_pressed_frames >= 8
+        )
         active_turn_override = bool(
           CS.out.steeringPressed and (
-            blinker_active or
+            blinker_override or
             raw_torque_ratio >= 1.55 or
             (self.steering_pressed_frames >= DEEP_YIELD_NO_BLINKER_MIN_FRAMES and (
               abs(actuators.steeringAngleDeg - CS.out.steeringAngleDeg) > DRIVER_YIELD_ACTIVE_ERR_DEG or
@@ -814,6 +817,15 @@ class CarController(CarControllerBase):
             if canfd_scc_active and not self._canfd_scc_active_last:
               a_ego_seed = float(CS.out.aEgo) if math.isfinite(float(CS.out.aEgo)) else 0.0
               self.accel_value_last = clip_float(a_ego_seed, min(0.0, float(accel)), max(0.0, float(accel)))
+            if (
+              canfd_scc_active
+              and not stopping
+              and actuators.longControlState == LongCtrlState.pid
+              and accel < -0.5
+              and (self.accel_value_last - accel) > 0.35
+            ):
+              catchup_jerk_l = float(np.interp(self.accel_value_last - accel, [0.35, 1.5], [2.2, 4.5]))
+              self.hyundai_jerk.jerk_l = min(CANFD_JERK_LIMIT_MAX, max(self.hyundai_jerk.jerk_l, catchup_jerk_l))
             msg, self.accel_value_last = hyundaicanfd.create_acc_control(
               self.packer, self.CAN, CC.enabled, self.accel_last, accel, stopping,
               CC.cruiseControl.override, set_speed_in_units, hud_control,

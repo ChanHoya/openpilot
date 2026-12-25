@@ -106,11 +106,13 @@ class CarrotControls:
       self.is_auto_lane_change = False
 
     elif lc_state not in (2, 3) and self.prev_lane_change_state == 3:
-      # Exiting laneChangeFinishing into off/preLaneChange
+      # Exiting laneChangeFinishing into off/preLaneChange: avoid double-resetting finish timer
       if not is_nudge and not CS.steeringPressed:
-        self.lane_change_finish_base_curvature = current_desired_curvature
-        self.lane_change_finish_timer = 0.0
-        self.finish_smoothing_active = True
+        if not self.finish_smoothing_active or self.lane_change_finish_timer < 0.30:
+          self.lane_change_finish_base_curvature = current_desired_curvature
+          self.finish_smoothing_active = True
+        else:
+          self.finish_smoothing_active = False
       else:
         self.finish_smoothing_active = False
       self.is_auto_lane_change = False
@@ -149,19 +151,22 @@ class CarrotControls:
       entering_curve = (
         (raw_mag > max(base_mag + 0.0025, 0.0055))
         or (raw_mag * (v_ego ** 2) > 0.65 and raw_mag > base_mag + 0.0015)
-        or ((raw_desired_curvature * self.lane_change_finish_base_curvature) < 0.0 and raw_mag > 0.0030)
+        or (
+          (raw_desired_curvature * self.lane_change_finish_base_curvature) < 0.0
+          and (raw_mag > 0.0030 or (raw_mag > 0.0005 and (raw_mag + base_mag) * (v_ego ** 2) > 0.35))
+        )
       )
       if entering_curve:
         self.finish_smoothing_active = False
         self.lane_change_ramp = 1.0
       else:
         self.lane_change_finish_timer += DT_CTRL
-        finish_duration = min(ramp_duration, 1.0 if lc_state == 3 else 0.5)
+        finish_duration = min(ramp_duration, 0.50 if lc_state == 3 else 0.30)
         if self.lane_change_finish_timer < finish_duration:
           p = min(1.0, max(0.0, self.lane_change_finish_timer / finish_duration))
           ramp = 3.0 * (p ** 2) - 2.0 * (p ** 3)
           target_curvature = (1.0 - ramp) * self.lane_change_finish_base_curvature + ramp * raw_desired_curvature
-          max_lateral_jerk = 1.8 if ramp < 0.95 else 5.0
+          max_lateral_jerk = 2.6 if ramp < 0.95 else 5.0
           self.lane_change_ramp = 1.0
         else:
           self.finish_smoothing_active = False

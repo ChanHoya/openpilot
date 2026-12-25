@@ -1412,3 +1412,151 @@ def test_close_radar_lead_e2e_premature_stop_guard_and_bypasses():
   # (d) Already at MPC stop distance (d_rel = 3.9m <= 3.8 + 0.4) -> guard off, E2E stop respected
   p_near = _run_case(d_rel=3.9, v_ego=0.8, e2e_a=-0.11, should_stop=True)
   assert p_near.output_a_target_base <= -0.22
+
+
+def test_stock_comfort_shaper_continuous_kinematic_and_no_4kph_or_1b_cliff():
+  from openpilot.selfdrive.controls.lib.stock_comfort_shaper import StockComfortShaper
+
+  # 1) 000001ca--9 t=587.11 shape: v=4.19 kph, d=5.01m, stop_dist=4.2m -> d_gap=0.81m, v_rel=-0.60
+  # Must NOT slam from +0.01 to -1.20 in 1 frame!
+  sh = StockComfortShaper(dt=0.05)
+  sh.reset(-0.08)
+  r = sh.shape(
+    a_raw=0.01, v_ego=4.19 / 3.6, lead_status=True, lead_radar=True,
+    d_rel=5.01, v_rel=-0.60, v_lead=0.56, a_lead=0.0, stop_dist=4.2,
+  )
+  assert r.a_target > -0.35
+
+  # 2) 000001ca--0 t=44.67->44.96 shape: 1b entry must NOT slam from -0.33 to -1.35 in 1 frame
+  sh1b = StockComfortShaper(dt=0.05)
+  sh1b.reset(-0.33)
+  r1b = sh1b.shape(
+    a_raw=-0.33, v_ego=25.0 / 3.6, lead_status=True, lead_radar=True,
+    d_rel=18.0, v_rel=-4.5, v_lead=0.0, a_lead=0.0, stop_dist=4.5,
+  )
+  assert r1b.a_target > -0.75
+
+
+def test_stock_should_stop_hysteresis_prevents_2p8m_chatter():
+  from openpilot.selfdrive.controls.lib.stock_longitudinal_planner import stock_should_stop
+
+  lead_edge = _fake_radar_lead(status=True, d_rel=2.95, v_lead=0.1)
+  assert stock_should_stop(0.45, -0.10, radar_lead=lead_edge, prev_should_stop=False) is False
+  assert stock_should_stop(0.45, -0.10, radar_lead=lead_edge, prev_should_stop=True) is True
+  # Releases cleanly on distance > 3.2 (above slow-creep hold), departing lead >= 0.65, or accel >= 0.15
+  assert stock_should_stop(0.45, -0.10, radar_lead=_fake_radar_lead(status=True, d_rel=3.25, v_lead=0.1), prev_should_stop=True) is False
+  assert stock_should_stop(0.45, -0.10, radar_lead=_fake_radar_lead(status=True, d_rel=2.95, v_lead=0.66), prev_should_stop=True) is False
+  assert stock_should_stop(0.45, 0.16, radar_lead=lead_edge, prev_should_stop=True) is False
+  # Near-standstill hold (0.30 < 0.35) also stays latched at 3.25m behind a stopped lead
+  assert stock_should_stop(0.30, -0.10, radar_lead=_fake_radar_lead(status=True, d_rel=3.25, v_lead=0.1), prev_should_stop=True) is True
+
+
+def test_stock_traffic_stop_mode0_start_guard_release_and_now_passthrough():
+  from openpilot.selfdrive.controls.lib.stock_traffic_stop import StockTrafficStopController
+
+  seen_nows = {"start": [], "prep": []}
+  hold_flag = {"v": True}
+
+  def _read_start(sm, now=None):
+    seen_nows["start"].append(now)
+    return {}, {"now": 1.0, "enabled": True, "valid": True, "drive": True}
+
+  def _read_prep(sm, now=None):
+    seen_nows["prep"].append(now)
+    return {}, {"now": 1.0, "enabled": True, "valid": True, "drive": True, "actuate": False, "turning": False}
+
+  fake_start = NS(read=_read_start, guard=NS(update=lambda *a, **kw: NS(hold=hold_flag["v"], green_confirmed=False)), record=lambda *a, **kw: None)
+  fake_prep = NS(read=_read_prep, prepare=NS(update=lambda *a, **kw: NS(active=False)), record_prepare=lambda *a, **kw: None)
+  ctrl = StockTrafficStopController(dt=0.05, enable_signal_runtime=False, start_runtime=fake_start, prepare_runtime=fake_prep)
+
+  class _SM(dict):
+    def __init__(self, d):
+      super().__init__(d)
+      self.seen = {k: True for k in d}
+      self.alive = {k: True for k in d}
+      self.valid = {k: True for k in d}
+      self.recv_time = {k: time.monotonic() for k in d}
+
+  sm = _SM({
+    "modelV2": _fake_model_v2(v_x=0.0, plan_end_x=10.0),
+    "radarState": NS(leadOne=NS(status=False), leadTwo=NS(status=False)),
+  })
+
+  # High 1: mode 0 + assist 1 holds while start_hold=True, then releases cleanly when start_hold=False
+  d1 = ctrl.update(sm=sm, v_ego=0.0, e2e_accel=0.0, standstill=True, traffic_light_detect_mode=0, signal_assist_mode=1)
+  assert ctrl.state == "stopped" and d1.force_should_stop is True
+  hold_flag["v"] = False
+  d2 = ctrl.update(sm=sm, v_ego=0.0, e2e_accel=0.0, standstill=True, traffic_light_detect_mode=0, signal_assist_mode=1)
+  assert ctrl.state == "cruise" and d2.force_should_stop is False and d2.reason == "start_guard_released"
+
+  # High 2: now=None is passed through verbatim (not pre-captured float)
+  assert seen_nows["start"] == [None, None]
+  ctrl.update(sm=sm, v_ego=8.0, e2e_accel=0.2, standstill=False, traffic_light_detect_mode=2, signal_assist_mode=2)
+  assert seen_nows["prep"] == [None]
+
+
+def test_close_radar_creep_gap_upper_bound_8p5m():
+  class FakeCreepMpc:
+    def __init__(self, v_ego):
+      self.source = log.LongitudinalPlan.LongitudinalPlanSource.lead0
+      self.t_follow = 1.12
+      self.stop_distance = 3.8
+      self.desired_distance = 5.0
+      self.a_change_cost = 200.0
+      self.crash_cnt = 0
+      self.solve_time = 0.001
+      self.v_solution = v_ego + 0.25 * np.asarray(T_IDXS, dtype=float)
+      self.a_solution = np.full(N + 1, 0.25)
+      self.j_solution = np.zeros(N)
+    def set_weights(self, *a, **kw): pass
+    def set_cur_state(self, *a, **kw): pass
+    def update(self, *a, **kw): pass
+
+  cp = NS(openpilotLongitudinalControl=True, longitudinalActuatorDelay=0.2, vEgoStopping=0.3)
+  params = NS(get_int=lambda _k: 0, get_bool=lambda _k: False)
+  planner = StockLongitudinalPlanner(cp, init_v=1.1, init_a=0.0, mpc=FakeCreepMpc(1.1), params=params)
+  lead = NS(status=True, radar=True, dRel=9.5, vLead=0.0, vRel=-1.1, aLeadK=0.0, aLeadTau=1.5, modelProb=0.95)
+  mv2 = _fake_model_v2(v_x=1.1, action_accel=-0.11, should_stop=True)
+  sm = _make_sm(v_ego=1.1, v_cruise=50.0, lead0=lead, model_v2=mv2)
+  sm["controlsState"].curvature = 0.0
+  sm["carState"].steeringAngleDeg = 0.0
+  sm["carState"].leftBlinker = False
+  sm["carState"].gasPressed = False
+  sm["carState"].brakePressed = False
+  planner.update(sm)
+  # At 9.5m (>= 8.5m), close_radar_creep_gap must NOT lift E2E stop deceleration
+  assert planner.output_a_target_base <= -0.22
+
+
+def test_uphill_ff_deduplicated_and_pid_i_smooth_taper():
+  from openpilot.selfdrive.controls.lib.longcontrol import LongControl
+
+  cp_hyundai = NS(
+    brand="hyundai", flags=0, openpilotLongitudinalControl=True,
+    longitudinalTuning=NS(kpBP=[0.0], kpV=[1.0], kiBP=[0.0], kiV=[0.0], kf=1.0),
+    stopAccel=-2.0, stoppingDecelRate=0.8,
+  )
+  empty_rs = NS(leadOne=NS(status=False), leadTwo=NS(status=False))
+  lc = LongControl(cp_hyundai, stock_longitudinal_mode=True)
+  lc.pid.i = -0.20
+  cs = NS(vEgo=5.6, aEgo=-0.50, brakePressed=False, gasPressed=False, standstill=False,
+          carrotCruise=0, softHoldActive=0, cruiseState=NS(standstill=False), vCruise=100.0)
+  plan = NS(aTarget=-0.50, vTargetNow=0.0, jTargetNow=0.0, shouldStop=False,
+            longitudinalPlanSource="lead0", fcw=False, cruiseTarget=100.0,
+            cruiseCoastingTarget=0.0, cruiseCoastingPercent=0)
+  lc.update(True, cs, plan, [-3.5, 2.0], 0.0, empty_rs, pitch=0.0)
+  # At v=5.6 (midpoint of 5.2..6.0), pid.i is smoothly tapered rather than held at -0.20 or snapped to 0.0
+  assert -0.15 < lc.pid.i < -0.05
+
+  # At v=2.0 m/s uphill, LongControl uh_ff is 0.0 (handled solely by StockComfortShaper Step 3b)
+  lc_up = LongControl(cp_hyundai, stock_longitudinal_mode=True)
+  cs_up = NS(vEgo=2.0, aEgo=0.10, brakePressed=False, gasPressed=False, standstill=False,
+             carrotCruise=0, softHoldActive=0, cruiseState=NS(standstill=False), vCruise=100.0)
+  plan_up = NS(aTarget=0.40, vTargetNow=0.0, jTargetNow=0.0, shouldStop=False,
+               longitudinalPlanSource="lead0", fcw=False, cruiseTarget=100.0,
+               cruiseCoastingTarget=0.0, cruiseCoastingPercent=0)
+  out_up, _, _ = lc_up.update(True, cs_up, plan_up, [-3.5, 2.0], 0.0, empty_rs, pitch=0.06)
+  out_fl, _, _ = LongControl(cp_hyundai, stock_longitudinal_mode=True).update(
+    True, cs_up, plan_up, [-3.5, 2.0], 0.0, empty_rs, pitch=0.0,
+  )
+  assert out_up == pytest.approx(out_fl, abs=1e-6)

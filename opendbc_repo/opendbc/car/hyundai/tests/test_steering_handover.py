@@ -298,3 +298,32 @@ def test_confirmed_recovery_yields_to_force_before_pressed_flag():
   b2 = trace2.controller.cap
   assert trace2.step(driver=220, pressed=True) == pytest.approx(b2 - 20)
   assert trace2.controller.state == "blocked"
+
+
+def test_normal_returning_tracks_legacy_recovery_without_110s_bottleneck():
+  trace = Trace(3)
+  trace.run(120)
+  # Hold driver at zero with full legacy recovery ready -> exits blocked into returning
+  caps = trace.run(30, driver=0, pressed=False, baseline=250.0)
+  assert trace.controller.state in ("returning", "recover", "waiting")
+  # Non-invalid returning climbs faster than the old 110/s (1.1/tick) rate
+  assert max(b - a for a, b in pairwise(caps)) > 1.9
+
+  # Invalidity-triggered blocked recovery must stay strictly <= 1.100001/tick
+  trace_inv = Trace(3)
+  trace_inv.run(100)
+  trace_inv.run(10, driver=0, pressed=False)
+  trace_inv.step(valid=False, baseline=250.0)
+  assert trace_inv.controller.invalid_blocked is True
+  inv_caps = trace_inv.run(50, driver=0, pressed=False, baseline=250.0)
+  assert max(b - a for a, b in pairwise(inv_caps)) <= 1.100001
+
+
+def test_withdrawing_hands_back_early_when_driver_releases():
+  trace = Trace(3)
+  trace.run(115)  # offering -> withdrawing (cap still above minimum)
+  assert trace.controller.state == "withdrawing"
+  # Release wheel before cap reaches minimum (25): should enter returning directly
+  caps = trace.run(12, driver=0, pressed=False, baseline=250.0)
+  assert trace.controller.state in ("returning", "waiting")
+  assert caps[-1] > 40.0

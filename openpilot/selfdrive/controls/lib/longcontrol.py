@@ -250,6 +250,8 @@ class LongControl:
         # never drags into acceleration or leaks into >= 21.6 km/h cruising.
         if v_ego >= 6.0:
           self.pid.i = 0.0
+        elif v_ego > 5.2 and self.pid.i != 0.0:
+          self.pid.i *= float(np.clip(np.interp(v_ego, [5.2, 6.0], [1.0, 0.0]), 0.0, 1.0))
         if a_target_ff < -0.10 and self.pid.i > 0.0:
           self.pid.i = 0.0
         elif a_target_ff >= -0.05 and self.pid.i < 0.0:
@@ -270,10 +272,10 @@ class LongControl:
             acc_ff = 0.18 * v_acc_w * a_acc_w
           uh_ff = 0.0
           if math.isfinite(pitch) and pitch > 0.02 and v_ego < 12.5 and a_target_ff > 0.08:
-            v_uh_w = float(np.clip(np.interp(v_ego, [0.8, 1.8, 9.5, 12.5], [0.0, 1.0, 0.80, 0.0]), 0.0, 1.0))
+            v_uh_w = float(np.clip(np.interp(v_ego, [2.5, 4.0, 9.5, 12.5], [0.0, 1.0, 0.80, 0.0]), 0.0, 1.0))
             a_uh_w = float(np.clip(np.interp(a_target_ff, [0.08, 0.30], [0.0, 1.0]), 0.0, 1.0))
             uh_ff = float(np.clip((pitch - 0.015) * 5.0, 0.0, 0.22)) * v_uh_w * a_uh_w
-          output_accel = a_target_ff + acc_ff + uh_ff
+          output_accel = a_target_ff + min(acc_ff + uh_ff, 0.30)
         else:
           # Low-speed braking: lag-free torque-converter creep + downhill gravity FF,
           # with mild braking-only ki below 6 m/s (21.6 km/h).

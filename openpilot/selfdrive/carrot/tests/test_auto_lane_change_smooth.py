@@ -304,4 +304,33 @@ def test_lane_change_finish_entering_curve_releases_full_curvature():
   assert curv_opp == pytest.approx(0.0040)
 
 
+def test_finish_smoothing_no_double_reset_and_highway_countersteer_release():
+  controls = CarrotControls(None)
+  controls.params = SimpleNamespace(get_int=lambda key: 15 if key == "AutoLaneChangeSmooth" else 0)
+  controls.update_params()
+
+  cs = MockCS(steering_pressed=False, steering_torque=0.0)
+  cs.vEgo = 20.0  # 72 km/h highway
+  m_fin = MockModelV2(lc_state=3, lc_dir=2, desired_curvature=-0.0020)
+  for _ in range(35):  # 0.35s in laneChangeFinishing
+    controls.smooth_lane_change(cs, m_fin, -0.0020, -0.0020)
+  assert controls.lane_change_finish_timer >= 0.34
+
+  # Exiting to off after >= 0.30s finishing must NOT double-reset timer
+  m_off_same = MockModelV2(lc_state=0, lc_dir=0, desired_curvature=-0.0018)
+  controls.smooth_lane_change(cs, m_off_same, -0.0018, -0.0020)
+  assert controls.finish_smoothing_active is False
+
+  # Highway opposite-sign centering countersteer releases immediately (jerk == 5.0)
+  controls.reset_lane_change()
+  controls.smooth_lane_change(cs, MockModelV2(lc_state=3, lc_dir=2, desired_curvature=-0.0020), -0.0020, -0.0020)
+  curv_cs, ramp_cs, jerk_cs = controls.smooth_lane_change(
+    cs, MockModelV2(lc_state=0, lc_dir=0, desired_curvature=0.0008), 0.0008, -0.0020
+  )
+  assert controls.finish_smoothing_active is False
+  assert ramp_cs == 1.0
+  assert jerk_cs == 5.0
+  assert curv_cs == pytest.approx(0.0008)
+
+
 

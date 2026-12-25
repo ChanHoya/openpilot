@@ -199,9 +199,23 @@ def get_action_from_model(model_output: dict[str, np.ndarray], prev_action: log.
   if assist_state is not None:
     raw_assist_delta = float(desired_curvature - raw_base_curvature)
     prev_delta = float(assist_state.get("delta", 0.0))
-    assist_tau = 0.28 if abs(raw_assist_delta) < abs(prev_delta) * 0.5 else 0.20
+    cur_lane_conf = 0.0
+    if lane_line_probs is not None and len(lane_line_probs) >= 3:
+      cur_lane_conf = max(float(lane_line_probs[1]), float(lane_line_probs[2]))
+    prev_lane_conf = float(assist_state.get("lane_conf", cur_lane_conf))
+    reacq_timer = max(0.0, float(assist_state.get("reacq_timer", 0.0)) - DT_MDL)
+    if prev_lane_conf < 0.30 and cur_lane_conf >= 0.65:
+      reacq_timer = 0.60
+    assist_tau = 0.45 if reacq_timer > 0.0 else (0.28 if abs(raw_assist_delta) < abs(prev_delta) * 0.5 else 0.20)
     filtered_delta = float(smooth_value(raw_assist_delta, prev_delta, assist_tau))
+    if abs(filtered_delta) > abs(prev_delta):
+      max_assist_step = max(0.00012, (0.90 / max(float(v_ego) ** 2, 25.0)) * DT_MDL)
+      step = filtered_delta - prev_delta
+      if abs(step) > max_assist_step:
+        filtered_delta = prev_delta + (max_assist_step if step > 0.0 else -max_assist_step)
     assist_state["delta"] = filtered_delta
+    assist_state["lane_conf"] = cur_lane_conf
+    assist_state["reacq_timer"] = reacq_timer
     desired_curvature = float(raw_base_curvature + filtered_delta)
   desired_accel = smooth_value(desired_accel, prev_action.desiredAcceleration, LONG_SMOOTH_SECONDS)
   desired_velocity_now = smooth_value(desired_velocity_now, prev_action.desiredVelocity, LONG_SMOOTH_SECONDS)

@@ -40,6 +40,7 @@ class SteeringHandover:
     self.capture_since = 0.0
     self.previous_driver = 0.0
     self.direction_time = 0.0
+    self.invalid_blocked = False
 
   def update(self, *, mode, now, baseline, minimum, maximum, driver, threshold,
              pressed, target_error, command_error, speed, wheelbase, steer_ratio,
@@ -62,6 +63,7 @@ class SteeringHandover:
         # Invalidity cannot raise a reduced experimental ceiling to a higher
         # legacy ceiling. Discard evidence; normal angle limits still run.
         self.state = "blocked"
+        self.invalid_blocked = True
         self.cap = min(baseline, cap)
         return self.cap
       return baseline
@@ -174,11 +176,15 @@ class SteeringHandover:
       self.cap = approach(self.cap, maximum, (maximum - minimum) / 0.5 * quality * dt)
       if self.cap == maximum and baseline == maximum:
         self.state = "waiting"
+        self.invalid_blocked = False
     elif self.state == "withdrawing":
       # No response or uncertain alignment is not an abrupt driver veto.
-      self.cap = approach(self.cap, minimum, 110.0 * dt)
-      if self.cap == minimum:
-        self.state = "blocked"
+      if not pressed and self.release >= 0.08:
+        self.state = "returning"
+      else:
+        self.cap = approach(self.cap, minimum, 110.0 * dt)
+        if self.cap == minimum:
+          self.state = "blocked"
     elif self.state == "blocked":
       self.cap = approach(self.cap, minimum, 2000.0 * dt)
       if (self.release >= 0.2 or (self.soft_release >= 1.2 and baseline > minimum)) and self.cap == minimum:
@@ -190,9 +196,11 @@ class SteeringHandover:
       else:
         # Hold an accepted offer until legacy catches up, then join its ramp.
         # Do not shed assistance solely because legacy is still release-latched.
-        self.cap = approach(self.cap, max(self.cap, baseline), 110.0 * dt)
+        return_rate = 110.0 if self.invalid_blocked else (320.0 if self.release >= 0.2 else 200.0)
+        self.cap = approach(self.cap, max(self.cap, baseline), return_rate * dt)
         if self.cap == baseline:
           self.state = "waiting"
+          self.invalid_blocked = False
 
     if self.state == "waiting":
       self.cap = baseline

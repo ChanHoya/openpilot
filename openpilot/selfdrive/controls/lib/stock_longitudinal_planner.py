@@ -49,19 +49,26 @@ CAMERA_BUMP_DESIRED_SOURCES = frozenset({
 RAMP_DESIRED_SOURCES = frozenset({"hda_ramp"})
 
 
-def stock_should_stop(v_ego: float, a_target: float, *, v_ego_stopping: float = 0.24, radar_lead=None) -> bool:
+def stock_should_stop(v_ego: float, a_target: float, *, v_ego_stopping: float = 0.24,
+                      radar_lead=None, prev_should_stop: bool = False) -> bool:
+  a_thresh = 0.15 if prev_should_stop else 0.10
   if radar_lead is not None and bool(getattr(radar_lead, "status", False)):
     d_rel = float(getattr(radar_lead, "dRel", 999.0))
     v_lead = float(getattr(radar_lead, "vLead", 999.0))
     if math.isfinite(d_rel) and math.isfinite(v_lead):
-      if d_rel <= 2.8 and v_lead < 0.55:
-        return bool(v_ego < 0.90 and a_target < 0.1)
-      if v_lead < 0.55:
-        return bool(v_ego < 0.24 and a_target < 0.1)
+      d_thresh = 3.2 if prev_should_stop else 2.8
+      v_lead_thresh = 0.65 if prev_should_stop else 0.55
+      if d_rel <= d_thresh and v_lead < v_lead_thresh:
+        return bool(v_ego < 0.90 and a_target < a_thresh)
+      if v_lead < v_lead_thresh:
+        v_slow_thresh = 0.35 if prev_should_stop else 0.24
+        return bool(v_ego < v_slow_thresh and a_target < a_thresh)
       return False
   v_stop = float(v_ego_stopping) if math.isfinite(v_ego_stopping) else 0.24
   v_stop = min(max(0.24, v_stop), 0.26)
-  return bool(v_ego < v_stop and a_target < 0.1)
+  if prev_should_stop:
+    v_stop += 0.08
+  return bool(v_ego < v_stop and a_target < a_thresh)
 
 
 def stock_get_accel_from_plan(speeds, accels, t_idxs, action_t: float = DT_MDL) -> float:
@@ -584,7 +591,7 @@ class StockLongitudinalPlanner:
       and lead_status
       and lead_radar
       and v_lead < 1.0
-      and (stop_dist_mpc + 0.4) < d_rel < 12.0
+      and (stop_dist_mpc + 0.4) < d_rel < 8.5
       and not camera_bump_capped
       and curve_offset >= -0.05
       and traffic_dec.a_cap is None
@@ -618,7 +625,10 @@ class StockLongitudinalPlanner:
       output_a_target = min(output_a_target, -0.22)
     if traffic_dec.a_cap is not None:
       output_a_target = min(output_a_target, traffic_dec.a_cap)
-    final_should_stop = stock_should_stop(v_ego, output_a_target, v_ego_stopping=v_ego_stopping, radar_lead=lead_one)
+    final_should_stop = stock_should_stop(
+      v_ego, output_a_target, v_ego_stopping=v_ego_stopping, radar_lead=lead_one,
+      prev_should_stop=bool(self.output_should_stop and not reset_state),
+    )
     self.output_should_stop = (
       any(stop_flag for _, _, stop_flag in candidates)
       or final_should_stop

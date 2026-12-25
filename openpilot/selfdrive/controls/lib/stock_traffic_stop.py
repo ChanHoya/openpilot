@@ -65,7 +65,7 @@ class StockTrafficStopController:
   - TrafficLightDetectMode == 1: stop & hold at red light until driver presses gas (or lead pulls away)
   - TrafficLightDetectMode == 2: stop at red light and auto-resume on confirmed green
   - SignalAssistMode >= 1: camera SignalStartGuard red hold veto at standstill
-  - SignalAssistMode == 2: camera SignalStopPrepare gentle pre-deceleration while moving
+  - SignalAssistMode == 2: camera SignalStopPrepare gentle pre-deceleration while moving (requires TrafficLightDetectMode != 0)
   """
 
   def __init__(
@@ -321,7 +321,7 @@ class StockTrafficStopController:
     cam_green_confirmed = False
     if self._start_runtime is not None and assist_mode >= 1:
       try:
-        start_obs, start_ctx = self._start_runtime.read(sm, now=now_t)
+        start_obs, start_ctx = self._start_runtime.read(sm, now=now)
         departure = bool(
           green_from_model
           or carrot_green_trigger
@@ -420,19 +420,25 @@ class StockTrafficStopController:
         self.traffic_state = TRAFFIC_STATE_RED
         reason = "red_stopping"
     elif self.state == "stopped":
-      can_depart = bool(
-        detect_mode == 2
-        and (carrot_green_trigger if left_turn else (green_confirmed and not carrot_stay_stop))
-      )
-      if can_depart:
+      if detect_mode == 0:
         self.state = "cruise"
         self.actual_stop_distance = 0.0
-        self.traffic_state = TRAFFIC_STATE_GREEN
-        self.green_timer = GREEN_DISPLAY_S
-        reason = "green_release_stopped"
+        self.traffic_state = TRAFFIC_STATE_OFF
+        reason = "start_guard_released"
       else:
-        self.traffic_state = TRAFFIC_STATE_RED
-        reason = "mode1_hold" if detect_mode == 1 else "mode2_hold"
+        can_depart = bool(
+          detect_mode == 2
+          and (carrot_green_trigger if left_turn else (green_confirmed and not carrot_stay_stop))
+        )
+        if can_depart:
+          self.state = "cruise"
+          self.actual_stop_distance = 0.0
+          self.traffic_state = TRAFFIC_STATE_GREEN
+          self.green_timer = GREEN_DISPLAY_S
+          reason = "green_release_stopped"
+        else:
+          self.traffic_state = TRAFFIC_STATE_RED
+          reason = "mode1_hold" if detect_mode == 1 else "mode2_hold"
 
     # Compute deceleration cap / stop override from state
     x_state_override: int | None = None
@@ -481,7 +487,7 @@ class StockTrafficStopController:
       and not prepare_lead_blocked(sm["radarState"])
     ):
       try:
-        prep_obs, prep_ctx = self._prepare_runtime.read(sm, now=now_t)
+        prep_obs, prep_ctx = self._prepare_runtime.read(sm, now=now)
         cs = sm["carState"] if "carState" in sm else None
         blinker = bool(getattr(cs, "leftBlinker", False) or getattr(cs, "rightBlinker", False)) if cs is not None else False
         pd = self._prepare_runtime.prepare.update(

@@ -251,3 +251,39 @@ def test_default_lane_line_check_blocks_solid_and_yellow_lines_with_torque_overr
   )
   helper.update(cs_tq, SimpleNamespace(), True, 0.1, cm, SimpleNamespace())
   assert helper.lane_change_state == log.LaneChangeState.laneChangeStarting
+
+
+@pytest.mark.parametrize("raw_line,side_obj", [(21, False), (20, False), (11, True)])
+def test_lane_line_check_2_blocks_yellow_lines_and_side_object_even_with_torque(raw_line, side_obj):
+  helper = DesireHelper()
+  helper._update_params_periodic = lambda: None
+  helper._process_sides = lambda car, model, radar: None
+  helper._check_desire_state = lambda model, car, maneuver: None
+  helper.laneLineCheck = 2
+  helper.laneChangeNeedTorque = 0
+  helper.laneChangeBsd = 0
+
+  side = helper.right
+  side.lane_available = True
+  side.edge_available = False
+  side.dist_to_edge_far = 2.0
+  side.lane_line_info_raw = raw_line
+  side.lane_line_info_mod = raw_line % 10
+  side.lane_change_available_geom = False
+  side.lane_change_available = False
+  side.side_object_detected = side_obj
+  side.bsd_hold_counter = 0
+  side.lane_line_info_edge_detect = False
+  side.lane_change_available_released = False
+  side.lane_available_trigger = False
+  side.lane_appeared = False
+  side.lane_exist_count.counter = 10
+
+  cs_tq = SimpleNamespace(
+    canValid=True, leftBlinker=False, rightBlinker=True, vEgo=20.0, aEgo=0.0,
+    trailerConnected=False, steeringTorque=-1.0, steeringPressed=True,
+  )
+  cm = SimpleNamespace(atcType="", carrotCmdIndex=0, carrotCmd="", carrotArg="")
+  helper.update(cs_tq, SimpleNamespace(), True, 0.1, cm, SimpleNamespace())
+  helper.update(cs_tq, SimpleNamespace(), True, 0.1, cm, SimpleNamespace())
+  assert helper.lane_change_state != log.LaneChangeState.laneChangeStarting

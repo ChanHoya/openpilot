@@ -525,7 +525,7 @@ def compute_curve_inner_curvature_assist(base_curvature, yaws, yaw_rates, t_idxs
   if lane_est is not None:
     y_center, lane_width, lane_conf = lane_est
     drift_metric = curve_sign * y_center
-    max_inner_shift = min((0.07 * ramp + 0.18 * bias_strength) * curve_activity * speed_damping * high_curv_taper, max(0.0, 0.5 * lane_width - 1.32))
+    max_inner_shift = min((0.04 * ramp + 0.16 * bias_strength) * curve_activity * speed_damping * high_curv_taper, max(0.0, 0.5 * lane_width - 1.38))
     inside_clearance = 0.5 * lane_width + drift_metric
     try:
       if lane_lines is not None and lane_line_probs is not None and len(lane_lines) >= 3 and len(lane_line_probs) >= 3:
@@ -545,7 +545,7 @@ def compute_curve_inner_curvature_assist(base_curvature, yaws, yaw_rates, t_idxs
               inside_clearance = (1.0 - w_in) * inside_clearance + w_in * (-y_in)
     except (TypeError, IndexError, ValueError):
       pass
-    already_inside = (drift_metric < -max_inner_shift) or (inside_clearance < 1.30)
+    already_inside = (drift_metric < -max_inner_shift) or (inside_clearance < 1.35)
 
   # 1. Curve-entry preview lead: advance steering as curvature builds ahead in same direction
   delta_kappa_lead = 0.0
@@ -562,7 +562,7 @@ def compute_curve_inner_curvature_assist(base_curvature, yaws, yaw_rates, t_idxs
     pure_pursuit_curv = (2.0 * target_y) / (lookahead_dist ** 2)
 
     inner_overshoot = max(0.0, -drift_metric - max_inner_shift)
-    line_intrusion = max(0.0, 1.12 - inside_clearance)
+    line_intrusion = max(0.0, 1.16 - inside_clearance)
     if drift_metric > 0.02 and line_intrusion <= 0.0:
       # Drifting toward outside of curve: corrective recovery (tapered on tight high-curvature turns)
       is_outer_drift = True
@@ -572,7 +572,7 @@ def compute_curve_inner_curvature_assist(base_curvature, yaws, yaw_rates, t_idxs
       # Gently ease outward when inside target, escalating progressively only near the inside line
       clearance_proximity = float(np.interp(inside_clearance, [1.05, 1.35], [1.0, 0.20]))
       intrusion_blend = max(
-        float(np.interp(line_intrusion, [0.0, 0.45], [0.0, 1.0])),
+        float(np.interp(line_intrusion, [0.0, 0.48], [0.0, 1.0])),
         float(np.interp(inner_overshoot, [0.35, 0.95], [0.0, 1.0])) * clearance_proximity,
       )
       inner_gain = float(np.interp(intrusion_blend, [0.0, 1.0], [0.16, 0.95]))
@@ -594,7 +594,7 @@ def compute_curve_inner_curvature_assist(base_curvature, yaws, yaw_rates, t_idxs
     and abs(preview_curvature) >= 0.85 * abs(base)
     and lane_est is not None
   ):
-    tightening_damp = float(np.interp(inside_clearance, [0.70, 1.15], [1.0, 0.30]))
+    tightening_damp = float(np.interp(inside_clearance, [0.90, 1.20], [1.0, 0.30]))
     raw_delta *= tightening_damp
   # Never let outward inside-line correction collapse or reverse the curve mid-turn
   if (raw_delta * curve_sign) < 0.0 and abs(base) > 0.004:
@@ -606,39 +606,89 @@ def compute_curve_inner_curvature_assist(base_curvature, yaws, yaw_rates, t_idxs
 
 def compute_laneless_center_assist(base_curvature: float, v_ego: float, adjust_percent: float,
                                    lane_lines=None, lane_line_probs=None,
-                                   desire: int = 0, lane_change_prob: float = 0.0) -> float:
+                                   desire: int = 0, lane_change_prob: float = 0.0,
+                                   assist_state: dict | None = None,
+                                   y_center_rate: float | None = None,
+                                   post_lc_scale: float | None = None) -> float:
   """Gently nudge vehicle back to lane center on straight/mild roads in Laneless mode when drifting past deadzone."""
   base = float(base_curvature)
   if not math.isfinite(base):
     return 0.0
+  lc_now = (int(desire) != 0 or float(lane_change_prob) > 0.15)
+  if assist_state is not None:
+    if lc_now:
+      assist_state["lc_cooldown"] = 1.0
+      assist_state.pop("prev_y_center", None)
+      assist_state["y_center_rate"] = 0.0
+    else:
+      assist_state["lc_cooldown"] = max(0.0, float(assist_state.get("lc_cooldown", 0.0)) - DT_MDL)
+
   adjust = float(np.clip(adjust_percent, 0.0, 100.0))
-  if adjust <= 0.0 or v_ego < 5.0 or int(desire) != 0 or float(lane_change_prob) > 0.15:
+  if adjust <= 0.0 or v_ego < 5.0 or lc_now:
+    if assist_state is not None and not lc_now:
+      assist_state.pop("prev_y_center", None)
+      assist_state["y_center_rate"] = 0.0
     return base
 
   curv_mag = abs(base)
   # Only apply on straight or mild curves (radius >= 400m); yield to curve control on sharp curves
   curve_gate = float(np.interp(curv_mag, [0.0010, 0.0025], [1.0, 0.0]))
   if curve_gate <= 1e-4:
+    if assist_state is not None:
+      assist_state.pop("prev_y_center", None)
+      assist_state["y_center_rate"] = 0.0
     return base
 
   lane_est = _lane_center_and_width(lane_lines, lane_line_probs)
   if lane_est is None:
+    if assist_state is not None:
+      assist_state.pop("prev_y_center", None)
+      assist_state["y_center_rate"] = 0.0
     return base
 
   y_center, _lane_width, lane_conf = lane_est
+  if y_center_rate is not None:
+    eff_rate = float(y_center_rate) if math.isfinite(float(y_center_rate)) else 0.0
+  elif assist_state is not None:
+    prev_yc = assist_state.get("prev_y_center")
+    prev_rate = float(assist_state.get("y_center_rate", 0.0))
+    if prev_yc is not None and math.isfinite(prev_yc) and abs(y_center - prev_yc) < 1.2:
+      raw_rate = (y_center - float(prev_yc)) / DT_MDL
+      eff_rate = float(smooth_value(raw_rate, prev_rate, 0.15, dt=DT_MDL))
+    else:
+      eff_rate = 0.0
+    assist_state["prev_y_center"] = float(y_center)
+    assist_state["y_center_rate"] = eff_rate
+  else:
+    eff_rate = 0.0
+
+  if post_lc_scale is not None:
+    eff_post_lc_scale = float(np.clip(float(post_lc_scale), 0.0, 1.0))
+  elif assist_state is not None:
+    eff_post_lc_scale = float(np.interp(float(assist_state.get("lc_cooldown", 0.0)), [0.0, 1.0], [1.0, 0.35]))
+  else:
+    eff_post_lc_scale = 1.0
+
+  # D-term return damping: prevent overshoot/ping-pong only when actively returning toward lane center
+  eff_y_center = y_center
+  if math.isfinite(eff_rate) and (y_center * eff_rate) < 0.0:
+    eff_y_center = y_center + 0.35 * eff_rate
+    if (eff_y_center * y_center) <= 0.0:
+      return base
+
   # Deadzone: 12cm (0.12m). If drift is within 12cm of lane center, do not intervene to prevent hunting.
   deadzone = 0.12
-  if abs(y_center) <= deadzone:
+  if abs(eff_y_center) <= deadzone:
     return base
 
   boundary_curve_gate = float(np.interp(curv_mag, [0.0006, 0.0015], [1.0, 0.0]))
   boundary_w = (
-    float(np.interp(abs(y_center), [0.45, 0.95], [0.0, 1.0]))
+    float(np.interp(abs(eff_y_center), [0.45, 0.95], [0.0, 1.0]))
     * float(np.interp(lane_conf, [0.65, 0.85], [0.0, 1.0]))
     * boundary_curve_gate
   )
   max_excess = 0.35 + 0.50 * boundary_w
-  excess_drift = math.copysign(min(abs(y_center) - deadzone, max_excess), y_center)
+  excess_drift = math.copysign(min(abs(eff_y_center) - deadzone, max_excess), eff_y_center)
   adjust_strength = adjust * 0.01
 
   # Pure pursuit lookahead distance (12m to 28m)
@@ -659,6 +709,8 @@ def compute_laneless_center_assist(base_curvature: float, v_ego: float, adjust_p
     if abs(base) >= 0.0010:
       oppose_cap = min(oppose_cap, abs(base))
     delta_kappa = math.copysign(min(abs(delta_kappa), oppose_cap), delta_kappa)
+  if not (abs(y_center) > 0.65 and (y_center * eff_rate) >= 0.0):
+    delta_kappa *= eff_post_lc_scale
 
   return float(base + delta_kappa)
 

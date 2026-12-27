@@ -565,20 +565,48 @@ class StockLongitudinalPlanner:
       pitch=pitch,
     )
 
-    # Low-speed receding-lead E2E timid-hold floor (prevents stalling when lead pulls away)
-    if (
-      v_ego < 2.5
+    # Confirmed radar lead actively departing from standstill/creep (releases sticky E2E shouldStop)
+    a_lead_depart_ok = (a_lead >= -0.35) or (d_rel > 4.5 and v_lead > 1.0 and v_rel > 0.8 and a_lead >= -0.65)
+    lead_departing = bool(
+      v_ego < 1.5
       and lead_status
-      and d_rel > 5.0
-      and v_lead > 1.0
-      and v_rel > 0.6
-      and a_lead >= -0.3
-      and not output_should_stop_e2e
-      and not traffic_dec.suppress_accel_boost
+      and lead_radar
+      and d_rel > 3.1
+      and v_lead > 0.45
+      and v_rel > 0.40
+      and a_lead_depart_ok
       and not camera_bump_capped
       and curve_offset >= -0.05
+      and traffic_dec.a_cap is None
+      and not traffic_dec.force_should_stop
+      and not traffic_dec.suppress_accel_boost
+      and output_a_target_e2e_raw > -0.8
+    )
+    if lead_departing:
+      depart_cap = float(np.interp(d_rel, [3.1, 6.0], [0.28, 0.50]))
+      depart_floor = min(output_a_target_mpc, depart_cap)
+      if output_a_target_e2e < depart_floor:
+        output_a_target_e2e = max(output_a_target_e2e, depart_floor)
+
+    # Low-speed receding-lead E2E timid-hold floor (prevents stalling when lead pulls away)
+    if (
+      v_ego < 4.5
+      and lead_status
+      and lead_radar
+      and d_rel > 3.8
+      and v_lead > 0.60
+      and v_rel > 0.35
+      and (a_lead >= -0.30 or (d_rel > 5.5 and v_lead > 1.2 and v_rel > 0.8 and a_lead >= -0.60))
+      and (not output_should_stop_e2e or lead_departing)
+      and not traffic_dec.suppress_accel_boost
+      and traffic_dec.a_cap is None
+      and not traffic_dec.force_should_stop
+      and not camera_bump_capped
+      and curve_offset >= -0.05
+      and output_a_target_e2e_raw > -0.8
     ):
-      recede_floor = min(output_a_target_mpc, 0.35)
+      recede_cap = float(np.interp(v_rel, [0.35, 1.20], [0.30, 0.55]))
+      recede_floor = min(output_a_target_mpc, recede_cap)
       if output_a_target_e2e < recede_floor:
         output_a_target_e2e = max(output_a_target_e2e, recede_floor)
 
@@ -610,6 +638,7 @@ class StockLongitudinalPlanner:
     e2e_stop_gated = bool(
       output_should_stop_e2e
       and not e2e_gap_hold_suppress
+      and not lead_departing
       and (v_ego < 0.24 or (lead_status and d_rel <= 2.8))
     )
 
@@ -621,7 +650,8 @@ class StockLongitudinalPlanner:
     output_a_target, self.mpc.source, _ = min(candidates, key=lambda c: c[0])
     if curve_offset < -0.05 and not soft_hold_active:
       output_a_target = min(output_a_target, curve_offset)
-    if output_should_stop_e2e and not e2e_gap_hold_suppress and 0.24 <= v_ego < 1.5 and not (lead_status and v_rel > 0.5):
+    if (output_should_stop_e2e and not e2e_gap_hold_suppress and not lead_departing
+        and 0.24 <= v_ego < 1.5 and not (lead_status and v_rel > 0.5)):
       output_a_target = min(output_a_target, -0.22)
     if traffic_dec.a_cap is not None:
       output_a_target = min(output_a_target, traffic_dec.a_cap)

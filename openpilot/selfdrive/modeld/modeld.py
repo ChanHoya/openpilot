@@ -195,6 +195,7 @@ def get_action_from_model(model_output: dict[str, np.ndarray], prev_action: log.
       lane_line_probs=lane_line_probs,
       desire=desire,
       lane_change_prob=lane_change_prob,
+      assist_state=assist_state,
     )
   if assist_state is not None:
     raw_assist_delta = float(desired_curvature - raw_base_curvature)
@@ -744,6 +745,9 @@ def main(demo=False):
       if not sm['carControl'].latActive and sm.valid['controlsState']:
         prev_action.desiredCurvature = sm['controlsState'].curvature
         lat_assist_state["delta"] = 0.0
+        lat_assist_state.pop("prev_y_center", None)
+        lat_assist_state["y_center_rate"] = 0.0
+        lat_assist_state["lc_cooldown"] = 0.0
 
       action = get_action_from_model(
         model_output,

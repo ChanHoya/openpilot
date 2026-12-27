@@ -292,3 +292,52 @@ def test_modeld_assist_state_slew_limits_lane_reacquisition():
   )
   assert assist_state["reacq_timer"] > 0.5
   assert abs(assist_state["delta"]) <= max(0.00012, (0.90 / (v_ego ** 2)) * 0.05) + 1e-6
+
+
+def test_return_velocity_damping_and_post_lc_ramp():
+  v_ego = 18.0
+  lines_60, probs = _make_lane_lines(y_center=-0.60)
+  lines_25, _ = _make_lane_lines(y_center=-0.25)
+  lines_80, _ = _make_lane_lines(y_center=-0.80)
+
+  # 1) Returning rapidly toward center (y_center=-0.60, rate=+0.80) reduces correction sharply vs stationary
+  c_stat = compute_laneless_center_assist(0.0, v_ego, 15.0, lane_lines=lines_60, lane_line_probs=probs, y_center_rate=0.0)
+  c_ret = compute_laneless_center_assist(0.0, v_ego, 15.0, lane_lines=lines_60, lane_line_probs=probs, y_center_rate=0.80)
+  assert c_stat < 0.0
+  assert abs(c_ret) < abs(c_stat) * 0.45
+
+  # 2) Near center and already moving back across center -> zero correction (prevents overshoot/ping-pong)
+  c_cross = compute_laneless_center_assist(0.0, v_ego, 15.0, lane_lines=lines_25, lane_line_probs=probs, y_center_rate=0.90)
+  assert c_cross == pytest.approx(0.0)
+
+  # 3) Actively drifting outward near boundary (y_center=-0.80, rate=-0.40) gets ZERO damping (full rescue)
+  c_out_stat = compute_laneless_center_assist(0.0, v_ego, 15.0, lane_lines=lines_80, lane_line_probs=probs, y_center_rate=0.0)
+  c_out_drift = compute_laneless_center_assist(0.0, v_ego, 15.0, lane_lines=lines_80, lane_line_probs=probs, y_center_rate=-0.40)
+  assert c_out_drift == pytest.approx(c_out_stat)
+
+  # 4) Stateful assist_state tracks lc_cooldown after desire=1 clears and ramps recovery smoothly over 1.0s
+  state = {}
+  c_lc = compute_laneless_center_assist(
+    0.0, v_ego, 15.0, lane_lines=lines_60, lane_line_probs=probs, desire=1, assist_state=state,
+  )
+  assert c_lc == pytest.approx(0.0)
+  assert state["lc_cooldown"] == pytest.approx(1.0)
+
+  c_post_0 = compute_laneless_center_assist(
+    0.0, v_ego, 15.0, lane_lines=lines_60, lane_line_probs=probs, desire=0, assist_state=state, y_center_rate=0.0,
+  )
+  assert abs(c_post_0) < abs(c_stat) * 0.50
+
+  # Outward boundary drift bypasses post-LC cooldown attenuation
+  c_post_out = compute_laneless_center_assist(
+    0.0, v_ego, 15.0, lane_lines=lines_80, lane_line_probs=probs, desire=0, assist_state=state, y_center_rate=-0.30,
+  )
+  assert c_post_out == pytest.approx(c_out_stat)
+
+  # After 20 ticks (1.0s) lc_cooldown expires and full strength resumes
+  for _ in range(20):
+    c_post_done = compute_laneless_center_assist(
+      0.0, v_ego, 15.0, lane_lines=lines_60, lane_line_probs=probs, desire=0, assist_state=state, y_center_rate=0.0,
+    )
+  assert state["lc_cooldown"] == pytest.approx(0.0)
+  assert c_post_done == pytest.approx(c_stat)

@@ -1560,3 +1560,183 @@ def test_uphill_ff_deduplicated_and_pid_i_smooth_taper():
     True, cs_up, plan_up, [-3.5, 2.0], 0.0, empty_rs, pitch=0.0,
   )
   assert out_up == pytest.approx(out_fl, abs=1e-6)
+
+
+def test_departing_radar_lead_releases_sticky_e2e_should_stop_and_low_speed_recede_catchup():
+  class FakeDepartMpc:
+    def __init__(self, v_ego, a_sol=0.45):
+      self.source = log.LongitudinalPlan.LongitudinalPlanSource.lead0
+      self.t_follow = 1.12
+      self.stop_distance = 3.8
+      self.desired_distance = 5.0
+      self.a_change_cost = 200.0
+      self.crash_cnt = 0
+      self.solve_time = 0.001
+      self.v_solution = v_ego + a_sol * np.asarray(T_IDXS, dtype=float)
+      self.a_solution = np.full(N + 1, a_sol)
+      self.j_solution = np.zeros(N)
+
+    def set_weights(self, *a, **kw):
+      pass
+
+    def set_cur_state(self, *a, **kw):
+      pass
+
+    def update(self, *a, **kw):
+      pass
+
+  cp = NS(openpilotLongitudinalControl=True, longitudinalActuatorDelay=0.2, vEgoStopping=0.3)
+  params = NS(get_int=lambda _k: 0, get_bool=lambda _k: False)
+
+  def _run(*, v_ego, d_rel, v_lead, a_lead, e2e_a, should_stop, mpc_a=0.45, traffic_cap=None, force_stop=False, ticks=1):
+    planner = StockLongitudinalPlanner(cp, init_v=v_ego, init_a=0.0, mpc=FakeDepartMpc(v_ego, a_sol=mpc_a), params=params)
+    if traffic_cap is not None or force_stop:
+      planner.traffic_stop = NS(
+        update=lambda **kw: NS(
+          a_cap=traffic_cap, force_should_stop=force_stop, suppress_accel_boost=True,
+          traffic_state=1, x_state_override=None,
+        )
+      )
+    lead = NS(status=True, radar=True, dRel=d_rel, vLead=v_lead, vRel=v_lead - v_ego, aLeadK=a_lead, aLeadTau=1.5, modelProb=0.95)
+    mv2 = _fake_model_v2(v_x=v_ego, action_accel=e2e_a, should_stop=should_stop)
+    sm = _make_sm(v_ego=v_ego, v_cruise=50.0, lead0=lead, model_v2=mv2)
+    sm["controlsState"].curvature = 0.0
+    sm["carState"].steeringAngleDeg = 0.0
+    sm["carState"].leftBlinker = False
+    sm["carState"].gasPressed = False
+    sm["carState"].brakePressed = False
+    for _ in range(ticks):
+      planner.update(sm)
+    return planner
+
+  # 1d2--27 shape: stopped ego, confirmed radar lead pulls away (vLead=1.0..1.7, d=3.4..15.6m), sticky E2E shouldStop=True
+  # (stepped 6 ticks = 0.30s so a_cruise ramps smoothly from 0 at 1.6 m/s^3)
+  p_34 = _run(v_ego=0.0, d_rel=3.4, v_lead=1.0, a_lead=0.40, e2e_a=0.08, should_stop=True, ticks=6)
+  assert p_34.output_should_stop is False
+  assert p_34.output_a_target_base >= 0.25
+
+  p_10 = _run(v_ego=0.0, d_rel=10.1, v_lead=1.5, a_lead=0.0, e2e_a=0.10, should_stop=True, ticks=6)
+  assert p_10.output_should_stop is False
+  assert p_10.output_a_target_base >= 0.40
+
+  # 1d2--27 t=1672.95 brief radar derivative dip (aLead=-0.41 while d=5.3m, vLead=1.3m/s) still departs
+  p_dip = _run(v_ego=0.0, d_rel=5.3, v_lead=1.3, a_lead=-0.41, e2e_a=0.09, should_stop=True, ticks=6)
+  assert p_dip.output_should_stop is False
+  assert p_dip.output_a_target_base >= 0.28
+
+  # 1d1--31 shape: low-speed receding catch-up (v=2.0 m/s, d=6.9m, vLead=2.8, timid E2E +0.05)
+  p_recede = _run(v_ego=2.0, d_rel=6.9, v_lead=2.8, a_lead=0.25, e2e_a=0.05, should_stop=False, mpc_a=0.60, ticks=6)
+  assert p_recede.output_a_target_base >= 0.35
+
+  # Safety bypasses: active red-light hold, E2E emergency brake, and close re-braking lead
+  p_tl = _run(v_ego=0.0, d_rel=8.0, v_lead=1.5, a_lead=0.5, e2e_a=0.08, should_stop=True, traffic_cap=0.0, force_stop=True, ticks=6)
+  assert p_tl.output_should_stop is True
+  assert p_tl.output_a_target_base <= 0.0
+
+  p_emerg = _run(v_ego=0.0, d_rel=8.0, v_lead=1.5, a_lead=0.5, e2e_a=-1.2, should_stop=True, ticks=6)
+  assert p_emerg.output_should_stop is True
+  assert p_emerg.output_a_target_base <= -0.8
+
+  p_rebrk = _run(v_ego=0.0, d_rel=3.6, v_lead=0.6, a_lead=-0.8, e2e_a=0.05, should_stop=True, ticks=6)
+  assert p_rebrk.output_should_stop is True
+
+
+def test_stock_comfort_shaper_accel_drop_throttle_cut_and_low_speed_decel_prep():
+  from openpilot.selfdrive.controls.lib.stock_comfort_shaper import StockComfortShaper
+
+  # 1d1--29 / 1d2--11 shape: lead accelerates (+0.85), then abruptly drops accel to 0.0 -> -0.45
+  sh = StockComfortShaper(dt=0.05)
+  for _ in range(12):
+    r_acc = sh.shape(
+      a_raw=0.50, v_ego=16.0 / 3.6, lead_status=True, lead_radar=True,
+      d_rel=10.0, v_rel=0.25, v_lead=16.9 / 3.6, a_lead=0.85,
+      t_follow=1.12, stop_dist=3.8,
+    )
+  assert r_acc.a_target > 0.35
+
+  # Lead stops accelerating (a_lead drops to 0.0, slight closing v_rel=-0.15) -> throttle cut within 8 ticks (0.40s)
+  r_cut = None
+  for _ in range(8):
+    r_cut = sh.shape(
+      a_raw=0.45, v_ego=17.0 / 3.6, lead_status=True, lead_radar=True,
+      d_rel=10.0, v_rel=-0.15, v_lead=16.5 / 3.6, a_lead=0.0,
+      t_follow=1.12, stop_dist=3.8,
+    )
+  assert r_cut.lead_anticipated is True
+  assert r_cut.a_target < 0.12
+
+  # Lead enters light-moderate braking (a_lead=-0.45, v_rel=-0.8) -> smooth decel prep <= -0.35
+  r_dec = None
+  for _ in range(6):
+    r_dec = sh.shape(
+      a_raw=0.20, v_ego=17.0 / 3.6, lead_status=True, lead_radar=True,
+      d_rel=9.5, v_rel=-0.80, v_lead=14.1 / 3.6, a_lead=-0.45,
+      t_follow=1.12, stop_dist=3.8,
+    )
+  assert r_dec.lead_anticipated is True
+  assert r_dec.a_target <= -0.35
+
+  # Non-interference: actively departing lead keeps positive accel unchanged
+  sh_dep = StockComfortShaper(dt=0.05)
+  sh_dep.reset(0.45)
+  for _ in range(6):
+    r_dep = sh_dep.shape(
+      a_raw=0.50, v_ego=16.0 / 3.6, lead_status=True, lead_radar=True,
+      d_rel=12.0, v_rel=1.0, v_lead=19.6 / 3.6, a_lead=0.60,
+      t_follow=1.12, stop_dist=3.8,
+    )
+  assert r_dep.lead_anticipated is False
+  assert r_dep.a_target >= 0.45
+
+  # Non-interference: far lead with generous headroom keeps positive accel unchanged
+  sh_far = StockComfortShaper(dt=0.05)
+  sh_far.reset(0.50)
+  for _ in range(6):
+    sh_far.shape(
+      a_raw=0.50, v_ego=16.0 / 3.6, lead_status=True, lead_radar=True,
+      d_rel=35.0, v_rel=0.0, v_lead=16.0 / 3.6, a_lead=0.85,
+      t_follow=1.12, stop_dist=3.8,
+    )
+  r_far = sh_far.shape(
+    a_raw=0.50, v_ego=16.0 / 3.6, lead_status=True, lead_radar=True,
+    d_rel=35.0, v_rel=-0.15, v_lead=15.5 / 3.6, a_lead=-0.30,
+    t_follow=1.12, stop_dist=3.8,
+  )
+  assert r_far.lead_anticipated is False
+  assert r_far.a_target == pytest.approx(0.50)
+
+
+def test_longcontrol_acc_ff_fades_behind_close_non_accelerating_lead():
+  from openpilot.selfdrive.controls.lib.longcontrol import LongControl
+
+  cp_hyundai = NS(
+    brand="hyundai", flags=0, openpilotLongitudinalControl=True,
+    longitudinalTuning=NS(kpBP=[0.0], kpV=[1.0], kiBP=[0.0], kiV=[0.0], kf=1.0),
+    stopAccel=-2.0, stoppingDecelRate=0.8,
+  )
+  cs = NS(vEgo=4.0, aEgo=0.20, brakePressed=False, gasPressed=False, standstill=False,
+          carrotCruise=0, softHoldActive=0, cruiseState=NS(standstill=False), vCruise=100.0)
+  plan = NS(aTarget=0.45, vTargetNow=4.0, jTargetNow=0.0, shouldStop=False,
+            longitudinalPlanSource="lead0", fcw=False, cruiseTarget=100.0,
+            cruiseCoastingTarget=0.0, cruiseCoastingPercent=0)
+
+  # No lead -> full acc_ff (> +0.14)
+  rs_none = NS(leadOne=NS(status=False), leadTwo=NS(status=False))
+  out_none, _, _ = LongControl(cp_hyundai, stock_longitudinal_mode=True).update(
+    True, cs, plan, [-3.5, 2.0], 0.0, rs_none, pitch=0.0,
+  )
+  assert out_none > 0.45 + 0.14
+
+  # Close accelerating lead (d=9m, aLeadK=+0.5, vRel=+0.6) -> full acc_ff (> +0.14)
+  rs_acc = NS(leadOne=NS(status=True, dRel=9.0, vRel=0.6, aLeadK=0.5), leadTwo=NS(status=False))
+  out_acc, _, _ = LongControl(cp_hyundai, stock_longitudinal_mode=True).update(
+    True, cs, plan, [-3.5, 2.0], 0.0, rs_acc, pitch=0.0,
+  )
+  assert out_acc > 0.45 + 0.14
+
+  # Close non-accelerating/braking lead (d=9m, aLeadK=-0.3, vRel=-0.3) -> acc_ff faded to 0
+  rs_dec = NS(leadOne=NS(status=True, dRel=9.0, vRel=-0.3, aLeadK=-0.3), leadTwo=NS(status=False))
+  out_dec, _, _ = LongControl(cp_hyundai, stock_longitudinal_mode=True).update(
+    True, cs, plan, [-3.5, 2.0], 0.0, rs_dec, pitch=0.0,
+  )
+  assert out_dec == pytest.approx(0.45, abs=1e-6)

@@ -45,6 +45,8 @@ class StockComfortShaper:
     self.dt = max(1e-3, float(dt))
     self.prev_a = 0.0
     self.a_lead_filt = FirstOrderFilter(0.0, 0.35, self.dt)
+    self.a_lead_fast = 0.0
+    self.a_lead_peak = 0.0
     self.lead_age = 0.0
     self._prev_d_rel = 1e3
     self.curve_exit_timer = 0.0
@@ -54,6 +56,8 @@ class StockComfortShaper:
     self.curve_exit_timer = 0.0
     if clear_lead:
       self.a_lead_filt.x = 0.0
+      self.a_lead_fast = 0.0
+      self.a_lead_peak = 0.0
       self.lead_age = 0.0
       self._prev_d_rel = 1e3
 
@@ -63,13 +67,21 @@ class StockComfortShaper:
       a_safe = _safe_float(a_lead, 0.0)
       if self.lead_age == 0.0 or abs(d_safe - self._prev_d_rel) > 6.0:
         self.a_lead_filt.x = a_safe
+        self.a_lead_fast = a_safe
+        self.a_lead_peak = max(0.0, a_safe)
         self.lead_age = self.dt
       else:
         self.a_lead_filt.update(a_safe)
+        tau = 0.09 if a_safe < self.a_lead_fast else 0.25
+        alpha = self.dt / (tau + self.dt)
+        self.a_lead_fast += alpha * (a_safe - self.a_lead_fast)
+        self.a_lead_peak = max(0.0, a_safe, self.a_lead_peak - 0.35 * self.dt)
         self.lead_age += self.dt
       self._prev_d_rel = d_safe
     else:
       self.a_lead_filt.x = 0.0
+      self.a_lead_fast = 0.0
+      self.a_lead_peak = 0.0
       self.lead_age = 0.0
       self._prev_d_rel = 1e3
 
@@ -169,6 +181,46 @@ class StockComfortShaper:
     stop_flared = False
     lead_anticipated = False
     prev_before = self.prev_a
+
+    # 1a) Lead accel-drop throttle cut & early low-speed decel-onset preparation
+    a_lead_fast = float(self.a_lead_fast)
+    a_lead_peak = float(self.a_lead_peak)
+    if (lead_status and lead_radar and not (blinker_active or lane_change_active)
+        and self.lead_age >= 0.15 and 3.0 <= v_kph <= 42.0 and 4.0 < d_safe < 26.0
+        and d_headroom < 5.5 and v_rel_safe < 0.55
+        and a_lead_peak > 0.30 and (a_lead_peak - a_lead_fast) > 0.35 and a_lead_fast < 0.25):
+      drop = a_lead_peak - a_lead_fast
+      w_drop = float(np.clip(np.interp(drop, [0.35, 0.70], [0.0, 1.0]), 0.0, 1.0))
+      w_al = float(np.clip(np.interp(a_lead_fast, [0.0, 0.25], [1.0, 0.0]), 0.0, 1.0))
+      w_hr = float(np.clip(np.interp(d_headroom, [-1.5, 2.5, 5.5], [1.0, 0.85, 0.0]), 0.0, 1.0))
+      w_vr = float(np.clip(np.interp(v_rel_safe, [-0.20, 0.45], [1.0, 0.35]), 0.0, 1.0))
+      w_v = float(np.clip(np.interp(v_kph, [3.0, 6.0, 36.0, 42.0], [0.0, 1.0, 1.0, 0.0]), 0.0, 1.0))
+      w_cut = w_drop * w_al * w_hr * w_vr * w_v
+      if w_cut > 0.05:
+        a_cut_raw = float(np.clip(0.70 * min(0.0, a_lead_fast) - 0.20 * max(0.0, -v_rel_safe), -0.60, 0.0))
+        a_cut_target = target + w_cut * (a_cut_raw - target)
+        a_cut_target = max(a_cut_target, min(a_in, prev_before - 3.2 * self.dt))
+        if target > a_cut_target:
+          target = a_cut_target
+          shaped = True
+          lead_anticipated = True
+
+    if (lead_status and lead_radar and not (blinker_active or lane_change_active)
+        and self.lead_age >= 0.15 and 4.0 <= v_kph <= 42.0 and 4.0 < d_safe < 32.0
+        and d_headroom < 5.5 and a_lead_fast < -0.28 and v_rel_safe < 0.10):
+      al_w = float(np.clip(np.interp(-a_lead_fast, [0.28, 1.10], [0.0, 1.0]), 0.0, 1.0))
+      vr_w = float(np.clip(np.interp(-v_rel_safe, [-0.10, 1.40], [0.25, 1.0]), 0.0, 1.0))
+      hr_w = float(np.clip(np.interp(d_headroom, [-3.0, 2.0, 5.5], [1.0, 0.70, 0.0]), 0.0, 1.0))
+      v_w = float(np.clip(np.interp(v_kph, [4.0, 8.0, 36.0, 42.0], [0.35, 1.0, 1.0, 0.0]), 0.0, 1.0))
+      w_dec = al_w * vr_w * hr_w * v_w
+      if w_dec > 0.06:
+        a_prep_raw = float(np.clip(-0.15 + 0.60 * (a_lead_fast + 0.20) * vr_w - 0.15 * max(0.0, -v_rel_safe), -1.05, -0.15))
+        a_prep_target = target + w_dec * (a_prep_raw - target)
+        a_prep_target = max(a_prep_target, min(a_in, prev_before - 2.8 * self.dt))
+        if target > a_prep_target:
+          target = a_prep_target
+          shaped = True
+          lead_anticipated = True
 
     # 1) Early lead-deceleration anticipation (#2a)
     if (lead_status and lead_radar and not (blinker_active or lane_change_active)

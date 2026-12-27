@@ -550,3 +550,39 @@ def test_seg21_outer_lane_dropout_does_not_unwind_mid_corner():
   assert curv >= base - 0.0005
 
 
+@pytest.mark.parametrize("sign", [1.0, -1.0])
+def test_g80_sharp_curve_inside_line_clearance_releases_tightening_damp(sign):
+  n = ModelConstants.IDX_N
+  probs = np.array([0.1, 0.9, 0.9, 0.1], dtype=float)
+
+  def _lines_for_inside_clearance(in_clr: float, width: float = 3.4):
+    lines = np.zeros((4, n), dtype=float)
+    if sign > 0.0:
+      lines[2, :] = in_clr
+      lines[1, :] = in_clr - width
+    else:
+      lines[1, :] = -in_clr
+      lines[2, :] = width - in_clr
+    return lines
+
+  # 1cf--45 shape: v=14.0 m/s (50.4 kph), holding curve, inClr=0.75m (G80 half-width 0.96m -> inside line crossed)
+  base_45 = sign * 0.012
+  yaws_45, rates_45, t_idxs = _make_trajectory(base_45, base_45, 14.0)
+  curv_45 = compute_curve_inner_curvature_assist(
+    base_45, yaws_45, rates_45, t_idxs, 14.0, 0.3, 10.0,
+    lane_lines=_lines_for_inside_clearance(0.75), lane_line_probs=probs,
+  )
+  assert sign * (curv_45 - base_45) < -0.001
+  assert sign * curv_45 > 0.005
+
+  # 1d2--47 shape: v=17.0 m/s (61.2 kph), holding curve, inClr=0.52m
+  base_47 = sign * 0.010
+  yaws_47, rates_47, _ = _make_trajectory(base_47, base_47, 17.0)
+  curv_47 = compute_curve_inner_curvature_assist(
+    base_47, yaws_47, rates_47, t_idxs, 17.0, 0.3, 10.0,
+    lane_lines=_lines_for_inside_clearance(0.52), lane_line_probs=probs,
+  )
+  assert sign * (curv_47 - base_47) < -0.001
+  assert sign * curv_47 > 0.004
+
+

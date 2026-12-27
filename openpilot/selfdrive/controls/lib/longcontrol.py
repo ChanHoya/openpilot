@@ -269,7 +269,19 @@ class LongControl:
           if v_ego < 10.5 and a_target_ff > 0.12:
             v_acc_w = float(np.clip(np.interp(v_ego, [1.4, 2.5, 5.5, 8.5, 10.5], [0.0, 1.0, 0.90, 0.65, 0.0]), 0.0, 1.0))
             a_acc_w = float(np.clip(np.interp(a_target_ff, [0.12, 0.40], [0.0, 1.0]), 0.0, 1.0))
-            acc_ff = 0.18 * v_acc_w * a_acc_w
+            lead_acc_scale = 1.0
+            lead_one = getattr(radarState, "leadOne", None) if radarState is not None else None
+            if lead_one is not None and bool(getattr(lead_one, "status", False)):
+              d_rel_l = float(getattr(lead_one, "dRel", 999.0))
+              v_rel_l = float(getattr(lead_one, "vRel", 0.0))
+              a_lead_l = float(getattr(lead_one, "aLeadK", 0.0))
+              if math.isfinite(d_rel_l) and math.isfinite(v_rel_l) and math.isfinite(a_lead_l) and d_rel_l < 18.0:
+                d_close_w = float(np.clip(np.interp(d_rel_l, [10.0, 18.0], [1.0, 0.0]), 0.0, 1.0))
+                al_fade = float(np.clip(np.interp(a_lead_l, [-0.15, 0.25], [0.0, 1.0]), 0.0, 1.0))
+                vr_fade = float(np.clip(np.interp(v_rel_l, [-0.20, 0.50], [0.0, 1.0]), 0.0, 1.0))
+                lead_ok = max(al_fade, vr_fade) if a_lead_l > -0.25 else 0.0
+                lead_acc_scale = 1.0 - d_close_w * (1.0 - lead_ok)
+            acc_ff = 0.18 * v_acc_w * a_acc_w * lead_acc_scale
           uh_ff = 0.0
           if math.isfinite(pitch) and pitch > 0.02 and v_ego < 12.5 and a_target_ff > 0.08:
             v_uh_w = float(np.clip(np.interp(v_ego, [2.5, 4.0, 9.5, 12.5], [0.0, 1.0, 0.80, 0.0]), 0.0, 1.0))

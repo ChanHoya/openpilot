@@ -821,3 +821,84 @@ def test_parallax_plus_does_not_engage_or_skip_standstill(mode, enabled, active,
   CS.cruiseState.standstill = standstill
   assert helper._update_cruise_buttons(CS, CC, 80) == expected
   assert helper.carrot_cruise_active == (active and enabled)
+
+
+def test_soft_hold_auto_releases_on_confirmed_radar_lead_departure():
+  def _make_sh(soft_hold=2, cancel_state=False, traffic_state=0):
+    helper = VCruiseCarrot.__new__(VCruiseCarrot)
+    helper._soft_hold_active = soft_hold
+    helper._cruise_cancel_state = cancel_state
+    helper._hold_interlock_active = False
+    helper.trafficState = traffic_state
+    helper.lead_status = True
+    helper.lead_radar = True
+    helper.d_rel = 3.6
+    helper.v_lead = 0.0
+    helper.v_rel = 0.0
+    helper.a_lead = 0.0
+    helper._add_log = lambda _msg: None
+    cs = SimpleNamespace(brakePressed=False, gasPressed=False, gearShifter=car.CarState.GearShifter.drive, vEgo=0.0)
+    cc = car.CarControl(enabled=True)
+    return helper, cs, cc
+
+  # 1) Normal release: tracks stopped lead while holding, then releases after 20 ticks of departure
+  helper, cs, cc = _make_sh(soft_hold=2)
+  helper._update_soft_hold_lead_release(cs, cc)
+  assert helper._soft_hold_had_lead is True and helper._soft_hold_lead_d_min == pytest.approx(3.6)
+  helper.d_rel, helper.v_lead, helper.v_rel, helper.a_lead = 4.1, 1.0, 1.0, 1.0
+  for _ in range(19):
+    helper._update_soft_hold_lead_release(cs, cc)
+  assert helper._soft_hold_active == 2
+  helper._update_soft_hold_lead_release(cs, cc)
+  assert helper._soft_hold_active == 0
+
+  # 2) Held while foot is still on brake (soft_hold == 1)
+  h_brk, cs_brk, cc_brk = _make_sh(soft_hold=1)
+  cs_brk.brakePressed = True
+  h_brk._update_soft_hold_lead_release(cs_brk, cc_brk)
+  h_brk.d_rel, h_brk.v_lead, h_brk.v_rel, h_brk.a_lead = 4.5, 1.2, 1.2, 1.0
+  for _ in range(25):
+    h_brk._update_soft_hold_lead_release(cs_brk, cc_brk)
+  assert h_brk._soft_hold_active == 1
+
+  # 3) Never releases soft_hold_on_cancel (_cruise_cancel_state == True)
+  h_can, cs_can, cc_can = _make_sh(soft_hold=2, cancel_state=True)
+  h_can._update_soft_hold_lead_release(cs_can, cc_can)
+  h_can.d_rel, h_can.v_lead, h_can.v_rel, h_can.a_lead = 4.5, 1.2, 1.2, 1.0
+  for _ in range(25):
+    h_can._update_soft_hold_lead_release(cs_can, cc_can)
+  assert h_can._soft_hold_active == 2
+
+  # 4) Never releases at RED traffic light (trafficState == 1)
+  h_red, cs_red, cc_red = _make_sh(soft_hold=2, traffic_state=1)
+  h_red._update_soft_hold_lead_release(cs_red, cc_red)
+  h_red.d_rel, h_red.v_lead, h_red.v_rel, h_red.a_lead = 4.5, 1.2, 1.2, 1.0
+  for _ in range(25):
+    h_red._update_soft_hold_lead_release(cs_red, cc_red)
+  assert h_red._soft_hold_active == 2
+
+  # 5) Never releases on crossing car when no prior stopped lead existed
+  h_cross, cs_cross, cc_cross = _make_sh(soft_hold=2)
+  h_cross.lead_status = False
+  h_cross._update_soft_hold_lead_release(cs_cross, cc_cross)
+  h_cross.lead_status, h_cross.lead_radar = True, True
+  h_cross.d_rel, h_cross.v_lead, h_cross.v_rel, h_cross.a_lead = 10.0, 2.5, 2.5, 1.0
+  for _ in range(25):
+    h_cross._update_soft_hold_lead_release(cs_cross, cc_cross)
+  assert h_cross._soft_hold_active == 2
+
+  # 6) Never releases on vision-only lead (radar=False)
+  h_vis, cs_vis, cc_vis = _make_sh(soft_hold=2)
+  h_vis._update_soft_hold_lead_release(cs_vis, cc_vis)
+  h_vis.lead_radar = False
+  h_vis.d_rel, h_vis.v_lead, h_vis.v_rel, h_vis.a_lead = 4.5, 1.2, 1.2, 1.0
+  for _ in range(25):
+    h_vis._update_soft_hold_lead_release(cs_vis, cc_vis)
+  assert h_vis._soft_hold_active == 2
+
+  # 7) Never releases while lead remains stationary
+  h_stat, cs_stat, cc_stat = _make_sh(soft_hold=2)
+  h_stat._update_soft_hold_lead_release(cs_stat, cc_stat)
+  for _ in range(25):
+    h_stat._update_soft_hold_lead_release(cs_stat, cc_stat)
+  assert h_stat._soft_hold_active == 2

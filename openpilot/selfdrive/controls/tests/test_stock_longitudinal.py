@@ -1534,7 +1534,7 @@ def test_uphill_ff_deduplicated_and_pid_i_smooth_taper():
   cp_hyundai = NS(
     brand="hyundai", flags=0, openpilotLongitudinalControl=True,
     longitudinalTuning=NS(kpBP=[0.0], kpV=[1.0], kiBP=[0.0], kiV=[0.0], kf=1.0),
-    stopAccel=-2.0, stoppingDecelRate=0.8,
+    stopAccel=-2.0, stoppingDecelRate=0.8, vEgoStarting=0.1,
   )
   empty_rs = NS(leadOne=NS(status=False), leadTwo=NS(status=False))
   lc = LongControl(cp_hyundai, stock_longitudinal_mode=True)
@@ -1712,7 +1712,7 @@ def test_longcontrol_acc_ff_fades_behind_close_non_accelerating_lead():
   cp_hyundai = NS(
     brand="hyundai", flags=0, openpilotLongitudinalControl=True,
     longitudinalTuning=NS(kpBP=[0.0], kpV=[1.0], kiBP=[0.0], kiV=[0.0], kf=1.0),
-    stopAccel=-2.0, stoppingDecelRate=0.8,
+    stopAccel=-2.0, stoppingDecelRate=0.8, vEgoStarting=0.1,
   )
   cs = NS(vEgo=4.0, aEgo=0.20, brakePressed=False, gasPressed=False, standstill=False,
           carrotCruise=0, softHoldActive=0, cruiseState=NS(standstill=False), vCruise=100.0)
@@ -1740,3 +1740,212 @@ def test_longcontrol_acc_ff_fades_behind_close_non_accelerating_lead():
     True, cs, plan, [-3.5, 2.0], 0.0, rs_dec, pitch=0.0,
   )
   assert out_dec == pytest.approx(0.45, abs=1e-6)
+
+
+def test_departure_works_inside_hda_camera_zone_and_launch_catchup():
+  class FakeSlowMpc:
+    def __init__(self, v_ego, a_sol=0.25):
+      self.source = log.LongitudinalPlan.LongitudinalPlanSource.lead0
+      self.t_follow = 1.05
+      self.stop_distance = 3.5
+      self.desired_distance = 5.0
+      self.a_change_cost = 200.0
+      self.crash_cnt = 0
+      self.solve_time = 0.001
+      self.v_solution = v_ego + a_sol * np.asarray(T_IDXS, dtype=float)
+      self.a_solution = np.full(N + 1, a_sol)
+      self.j_solution = np.zeros(N)
+
+    def set_weights(self, *a, **kw): pass
+    def set_cur_state(self, *a, **kw): pass
+    def update(self, *a, **kw): pass
+
+  cp = NS(openpilotLongitudinalControl=True, longitudinalActuatorDelay=0.2, vEgoStopping=0.3)
+  params = NS(get_int=lambda _k: 0, get_bool=lambda _k: False)
+
+  def _run(*, v_ego, v_cruise=90.0, d_rel=7.5, v_lead=1.5, a_lead=1.0, e2e_a=0.85,
+           should_stop=True, mpc_a=0.25, desired_src="hda", desired_speed=76.0,
+           traffic_cap=None, force_stop=False, ticks=8):
+    planner = StockLongitudinalPlanner(cp, init_v=v_ego, init_a=0.0, mpc=FakeSlowMpc(v_ego, a_sol=mpc_a), params=params)
+    if traffic_cap is not None or force_stop:
+      planner.traffic_stop = NS(
+        update=lambda **kw: NS(
+          a_cap=traffic_cap, force_should_stop=force_stop, suppress_accel_boost=True,
+          traffic_state=1, x_state_override=None,
+        )
+      )
+    lead = NS(status=True, radar=True, dRel=d_rel, vLead=v_lead, vRel=v_lead - v_ego, aLeadK=a_lead, aLeadTau=1.5, modelProb=0.95)
+    mv2 = _fake_model_v2(v_x=v_ego, action_accel=e2e_a, should_stop=should_stop)
+    sm = _make_sm(v_ego=v_ego, v_cruise=v_cruise, lead0=lead, model_v2=mv2)
+    sm["controlsState"].curvature = 0.0
+    sm["carState"].steeringAngleDeg = 0.0
+    sm["carState"].leftBlinker = False
+    sm["carState"].gasPressed = False
+    sm["carState"].brakePressed = False
+    sm["carrotMan"] = NS(desiredSource=desired_src, desiredSpeed=desired_speed, atcType="")
+    for _ in range(ticks):
+      planner.update(sm)
+    return planner
+
+  # 1d6--21 regression: stopped at 0 kph inside 76 kph HDA camera zone must still release & launch
+  p_hda = _run(v_ego=0.0, v_cruise=90.0, desired_src="hda", desired_speed=76.0,
+               d_rel=7.5, v_lead=1.5, a_lead=0.5, e2e_a=0.10, should_stop=True, mpc_a=0.55)
+  assert p_hda.output_should_stop is False
+  assert p_hda.output_a_target_base >= 0.40
+
+  # 1d4--38 regression: launch_catchup lifts sluggish MPC (+0.25) when lead actively accelerates away
+  p_catch = _run(v_ego=0.5, v_cruise=60.0, desired_src="", desired_speed=0.0,
+                 d_rel=4.8, v_lead=1.9, a_lead=1.2, e2e_a=0.85, should_stop=False, mpc_a=0.25)
+  assert p_catch.output_a_target_base >= 0.45
+
+  # Safety: never lifts when MPC is braking/holding (<= 0.0), or red light, or lead braking
+  p_brk = _run(v_ego=0.5, v_cruise=60.0, desired_src="", desired_speed=0.0,
+               d_rel=4.8, v_lead=1.9, a_lead=1.2, e2e_a=0.85, should_stop=False, mpc_a=-0.10)
+  assert p_brk.output_a_target_base <= -0.10
+
+  p_tl = _run(v_ego=0.0, v_cruise=90.0, desired_src="hda", desired_speed=76.0,
+              d_rel=7.5, v_lead=1.5, a_lead=0.5, e2e_a=0.10, should_stop=True, mpc_a=0.55,
+              traffic_cap=0.0, force_stop=True)
+  assert p_tl.output_should_stop is True
+
+  p_lead_brk = _run(v_ego=0.5, v_cruise=60.0, desired_src="", desired_speed=0.0,
+                    d_rel=4.8, v_lead=1.9, a_lead=-0.4, e2e_a=0.85, should_stop=False, mpc_a=0.25)
+  assert p_lead_brk.output_a_target_base <= 0.26
+
+  # Near camera speed cap (v_ego >= v_cruise - 2.5): camera suppression still active
+  p_near_cap = _run(v_ego=20.8, v_cruise=21.1 * 3.6, desired_src="hda", desired_speed=76.0,
+                    d_rel=7.5, v_lead=22.0, a_lead=0.5, e2e_a=0.85, should_stop=False, mpc_a=0.55)
+  assert p_near_cap.output_a_target_base <= 0.56
+
+
+def test_shaper_depart_catchup_and_high_speed_hard_brake_anticipation():
+  from openpilot.selfdrive.controls.lib.stock_comfort_shaper import StockComfortShaper
+
+  # Active departure catch-up (v_kph=4.0, v_rel=1.0, a_lead=0.8) ramps faster than baseline
+  # while keeping tick-0 gentle S-curve onset (< 0.05) intact.
+  sh_onset = StockComfortShaper(dt=0.05)
+  sh_onset.reset(0.0)
+  r_onset = sh_onset.shape(
+    a_raw=1.35, v_ego=4.0 / 3.6, lead_status=True, lead_radar=True,
+    d_rel=5.5, v_rel=1.0, v_lead=7.6 / 3.6, a_lead=0.80,
+    t_follow=1.05, stop_dist=3.5,
+  )
+  assert r_onset.a_target < 0.05
+
+  sh_dep = StockComfortShaper(dt=0.05)
+  sh_dep.reset(0.10)
+  sh_base = StockComfortShaper(dt=0.05)
+  sh_base.reset(0.10)
+  for _ in range(10):
+    r_dep = sh_dep.shape(
+      a_raw=1.35, v_ego=4.0 / 3.6, lead_status=True, lead_radar=True,
+      d_rel=5.5, v_rel=1.0, v_lead=7.6 / 3.6, a_lead=0.80,
+      t_follow=1.05, stop_dist=3.5,
+    )
+    r_base = sh_base.shape(
+      a_raw=1.35, v_ego=4.0 / 3.6, lead_status=True, lead_radar=True,
+      d_rel=5.5, v_rel=0.20, v_lead=4.7 / 3.6, a_lead=0.0,
+      t_follow=1.05, stop_dist=3.5,
+    )
+  assert r_dep.a_target > 0.80
+  assert r_base.a_target < 0.65
+  assert r_dep.a_target > r_base.a_target + 0.25
+
+  # 1d4--20 shape: 87 kph, d=42m (headroom=+10.6m > old 5.0m limit), lead slams a_lead=-2.5 m/s^2 -> anticipates early
+  sh_hi = StockComfortShaper(dt=0.05)
+  sh_hi.reset(0.0)
+  for _ in range(6):
+    r_hi = sh_hi.shape(
+      a_raw=0.0, v_ego=87.0 / 3.6, lead_status=True, lead_radar=True,
+      d_rel=42.0, v_rel=-0.50, v_lead=85.2 / 3.6, a_lead=-2.50,
+      t_follow=1.05, stop_dist=6.0,
+    )
+  assert r_hi.lead_anticipated is True
+  assert r_hi.a_target < -0.25
+
+  # Non-interference: mild braking (-0.8) at large headroom (+10.6m) stays untouched
+  sh_mild = StockComfortShaper(dt=0.05)
+  sh_mild.reset(0.0)
+  for _ in range(6):
+    r_mild = sh_mild.shape(
+      a_raw=0.0, v_ego=87.0 / 3.6, lead_status=True, lead_radar=True,
+      d_rel=42.0, v_rel=-0.50, v_lead=85.2 / 3.6, a_lead=-0.80,
+      t_follow=1.05, stop_dist=6.0,
+    )
+  assert r_mild.lead_anticipated is False
+  assert r_mild.a_target == pytest.approx(0.0, abs=1e-6)
+
+  # Non-interference: freshly acquired lead (lead_age < 0.15s) does not fire fast hard-brake anticipation
+  sh_fresh = StockComfortShaper(dt=0.05)
+  sh_fresh.reset(0.0)
+  r_fresh = sh_fresh.shape(
+    a_raw=0.0, v_ego=87.0 / 3.6, lead_status=True, lead_radar=True,
+    d_rel=42.0, v_rel=-0.50, v_lead=85.2 / 3.6, a_lead=-2.50,
+    t_follow=1.05, stop_dist=6.0,
+  )
+  assert r_fresh.lead_anticipated is False
+
+
+def test_longcontrol_rolling_stop_ramp_and_early_launch_acc_ff():
+  from openpilot.selfdrive.controls.lib.longcontrol import LongControl
+
+  cp_hyundai = NS(
+    brand="hyundai", flags=0, openpilotLongitudinalControl=True,
+    longitudinalTuning=NS(kpBP=[0.0], kpV=[1.0], kiBP=[0.0], kiV=[0.0], kf=1.0),
+    stopAccel=-2.0, stoppingDecelRate=0.8, vEgoStarting=0.1,
+  )
+
+  def _make_cs(v_ego, a_ego=0.0, standstill=False):
+    return NS(vEgo=v_ego, aEgo=a_ego, brakePressed=False, gasPressed=False, standstill=standstill,
+              carrotCruise=0, softHoldActive=0, cruiseState=NS(standstill=False), vCruise=100.0)
+
+  def _make_plan(a_target, should_stop=False):
+    return NS(aTarget=a_target, vTargetNow=0.0, jTargetNow=0.0, shouldStop=should_stop,
+              longitudinalPlanSource="lead0", fcw=False, cruiseTarget=100.0,
+              cruiseCoastingTarget=0.0, cruiseCoastingPercent=0)
+
+  # 1d6--11 shape: rolling at v=0.5 m/s (1.8 kph, d=2.5m) caps stopping ramp at -0.85 (-0.35 m/s^3)
+  lc_roll = LongControl(cp_hyundai, stock_longitudinal_mode=True)
+  lc_roll.last_output_accel = -0.60
+  rs_25 = NS(leadOne=NS(status=True, dRel=2.5, vRel=-0.5, aLeadK=0.0, radar=True), leadTwo=NS(status=False))
+  for _ in range(150):
+    out_roll, _, _ = lc_roll.update(True, _make_cs(0.50, -0.30), _make_plan(-0.60, should_stop=True), [-3.5, 2.0], 0.0, rs_25)
+  assert out_roll == pytest.approx(-0.85, abs=1e-6)
+
+  # Once stopped (v <= 0.25 or standstill=True), ramps down to full -2.0 hold at -1.0 m/s^3
+  for _ in range(130):
+    out_hold, _, _ = lc_roll.update(True, _make_cs(0.10, 0.0, standstill=True), _make_plan(-0.60, should_stop=True), [-3.5, 2.0], 0.0, rs_25)
+  assert out_hold == pytest.approx(-2.0, abs=1e-6)
+
+  # Close bumper (< 2.2m) rolling caps at -1.25 (-0.65 m/s^3)
+  lc_bump = LongControl(cp_hyundai, stock_longitudinal_mode=True)
+  lc_bump.last_output_accel = -0.60
+  rs_17 = NS(leadOne=NS(status=True, dRel=1.7, vRel=-0.5, aLeadK=0.0, radar=True), leadTwo=NS(status=False))
+  for _ in range(150):
+    out_bump, _, _ = lc_bump.update(True, _make_cs(0.50, -0.30), _make_plan(-0.60, should_stop=True), [-3.5, 2.0], 0.0, rs_17)
+  assert out_bump == pytest.approx(-1.25, abs=1e-6)
+
+  # Stronger existing braking (-1.40) is never unwound
+  lc_strong = LongControl(cp_hyundai, stock_longitudinal_mode=True)
+  lc_strong.last_output_accel = -1.40
+  out_strong, _, _ = lc_strong.update(True, _make_cs(0.50, -1.20), _make_plan(-1.40, should_stop=True), [-3.5, 2.0], 0.0, rs_25)
+  assert out_strong == pytest.approx(-1.40, abs=1e-6)
+
+  # Carrot mode (stock_longitudinal_mode=False) remains untouched (ramps using stoppingDecelRate=0.8)
+  lc_carrot = LongControl(cp_hyundai, stock_longitudinal_mode=False)
+  lc_carrot.last_output_accel = -0.40
+  out_carrot, _, _ = lc_carrot.update(True, _make_cs(0.50, -0.30), _make_plan(-0.40, should_stop=True), [-3.5, 2.0], 0.0, rs_25)
+  assert out_carrot == pytest.approx(-0.40 - 0.8 * 0.01, abs=1e-6)
+
+  # Early launch acc_ff kicks in at v=1.0 m/s (3.6 kph) + lead launch boost when radar lead pulls away
+  lc_launch = LongControl(cp_hyundai, stock_longitudinal_mode=True)
+  rs_dep = NS(leadOne=NS(status=True, dRel=4.5, vRel=1.0, aLeadK=0.8, radar=True), leadTwo=NS(status=False))
+  out_launch, _, _ = lc_launch.update(True, _make_cs(1.0, 0.10), _make_plan(0.45), [-3.5, 2.0], 0.0, rs_dep)
+  assert out_launch > 0.45 + 0.12
+
+  # Standstill (v=0.0) stays pure FF, and v >= 10.5 m/s has zero acc_ff
+  rs_none = NS(leadOne=NS(status=False), leadTwo=NS(status=False))
+  out_0, _, _ = LongControl(cp_hyundai, stock_longitudinal_mode=True).update(True, _make_cs(0.0, 0.0, standstill=True), _make_plan(0.45), [-3.5, 2.0], 0.0, rs_none)
+  assert out_0 == pytest.approx(0.45, abs=1e-6)
+  out_11, _, _ = LongControl(cp_hyundai, stock_longitudinal_mode=True).update(True, _make_cs(11.0, 0.10), _make_plan(0.45), [-3.5, 2.0], 0.0, rs_none)
+  assert out_11 == pytest.approx(0.45, abs=1e-6)

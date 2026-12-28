@@ -223,16 +223,21 @@ class StockComfortShaper:
           lead_anticipated = True
 
     # 1) Early lead-deceleration anticipation (#2a)
+    a_lead_hi = min(a_lead_f, a_lead_fast) if self.lead_age >= 0.15 else a_lead_f
+    hard_lead_brake = bool(self.lead_age >= 0.15 and a_lead_fast < -1.20)
+    hi_hr_max = float(np.interp(-a_lead_fast, [1.20, 2.20], [5.0, 16.0])) if hard_lead_brake else 5.0
     if (lead_status and lead_radar and not (blinker_active or lane_change_active)
         and v_kph >= 25.0 and d_safe > 8.0 and d_safe < max(55.0, v_safe * 2.8)
-        and a_lead_f < -0.55 and d_headroom < 5.0
-        and (v_rel_safe < -0.65 or (v_rel_safe < -0.25 and a_lead_f < -1.10))):
-      al_w = float(np.clip(np.interp(-a_lead_f, [0.55, 1.45], [0.0, 1.0]), 0.0, 1.0))
-      vr_w = float(np.clip(np.interp(-v_rel_safe, [0.25, 2.20], [0.20, 1.0]), 0.0, 1.0))
-      hr_w = float(np.clip(np.interp(d_headroom, [-6.0, 1.0, 5.0], [1.0, 0.70, 0.0]), 0.0, 1.0))
+        and a_lead_hi < -0.55 and d_headroom < hi_hr_max
+        and (v_rel_safe < -0.65 or (v_rel_safe < -0.25 and a_lead_hi < -1.10)
+             or (self.lead_age >= 0.15 and a_lead_fast < -1.50 and v_rel_safe < -0.10))):
+      al_w = float(np.clip(np.interp(-a_lead_hi, [0.55, 1.45], [0.0, 1.0]), 0.0, 1.0))
+      vr_lo = 0.10 if (self.lead_age >= 0.15 and a_lead_fast < -1.50) else 0.25
+      vr_w = float(np.clip(np.interp(-v_rel_safe, [vr_lo, 2.20], [0.20, 1.0]), 0.0, 1.0))
+      hr_w = float(np.clip(np.interp(d_headroom, [-6.0, 1.0, hi_hr_max], [1.0, 0.70, 0.0]), 0.0, 1.0))
       if al_w * hr_w > 0.08:
         antic_a = float(np.clip(
-          a_coast + 0.65 * (a_lead_f + 0.45) * hr_w * vr_w - 0.18 * max(0.0, -v_rel_safe - 0.8) * hr_w,
+          a_coast + 0.65 * (a_lead_hi + 0.45) * hr_w * vr_w - 0.18 * max(0.0, -v_rel_safe - 0.8) * hr_w,
           -1.35,
           a_coast,
         ))
@@ -379,6 +384,16 @@ class StockComfortShaper:
         target += 0.18 * uh_w * v_uh_fade
         shaped = True
 
+    depart_catchup_w = 0.0
+    if (lead_status and lead_radar and not (blinker_active or lane_change_active)
+        and not lead_anticipated and v_kph < 22.0 and d_safe > 3.2
+        and v_rel_safe > 0.50 and a_lead_fast > 0.25):
+      depart_catchup_w = float(
+        np.clip(np.interp(v_rel_safe, [0.50, 1.00], [0.0, 1.0]), 0.0, 1.0)
+        * np.clip(np.interp(a_lead_fast, [0.25, 0.60], [0.0, 1.0]), 0.0, 1.0)
+        * np.clip(np.interp(v_kph, [16.0, 22.0], [1.0, 0.0]), 0.0, 1.0)
+      )
+
     # 4) Low-speed traffic creep accel cap (trim 1st-gear surge, open 12..35 kph shift band)
     if not fcw and not should_stop and lead_status and d_safe < 36.0 and v_kph < 45.0 and target > 0.0:
       cap = float(np.interp(v_kph, [0.0, 6.0, 12.0, 22.0, 35.0, 48.0], [1.05, 1.15, 1.38, 1.42, 1.38, 1.45]))
@@ -391,6 +406,8 @@ class StockComfortShaper:
         shaped = True
 
     # 5) S-curve asymmetric jerk limiter (#4)
+    depart_onset = float(np.clip(np.interp(prev_before, [0.04, 0.12], [0.0, 1.0]), 0.0, 1.0))
+    eff_depart_w = depart_catchup_w * depart_onset
     if not is_urgent:
       if target > prev_before:
         if prev_before < -0.35:
@@ -415,6 +432,9 @@ class StockComfortShaper:
               base_up = float(np.interp(v_kph, [0.0, 5.0, 12.0], [1.45, 1.25, 1.05]))
             else:
               base_up = float(np.interp(v_kph, [5.0, 18.0, 35.0, 55.0], [1.10, 0.98, 0.85, 0.75]))
+            if eff_depart_w > 0.0:
+              depart_up = float(np.interp(v_kph, [0.0, 8.0, 22.0], [1.80, 1.60, 1.35]))
+              base_up += eff_depart_w * max(0.0, depart_up - base_up)
           else:
             base_up = float(np.interp(v_kph, [10.0, 30.0, 60.0, 100.0], [1.35, 1.05, 0.80, 0.65]))
           base_up += 0.25 * uh_w * v_uh_fade
@@ -424,7 +444,8 @@ class StockComfortShaper:
             exit_cap = float(np.interp(self.curve_exit_timer, [0.0, 1.8], [base_up, 0.60]))
             base_up = min(base_up, exit_cap)
           if lead_status and d_safe < 35.0 and v_kph < 35.0 and -0.10 <= prev_before <= 0.40:
-            base_up *= float(np.interp(prev_before, [-0.10, 0.15, 0.40], [0.70, 0.85, 1.0]))
+            low_scale = float(np.interp(prev_before, [-0.10, 0.15, 0.40], [0.70, 0.85, 1.0]))
+            base_up *= low_scale + eff_depart_w * (1.0 - low_scale)
           elif -0.10 <= prev_before <= 0.45:
             base_up *= float(np.interp(prev_before, [-0.10, 0.15, 0.45], [0.55, 0.72, 1.0]))
           new_t = min(target, prev_before + base_up * self.dt)

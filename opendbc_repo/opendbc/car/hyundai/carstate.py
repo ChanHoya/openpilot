@@ -3829,6 +3829,7 @@ class CarState(CarStateBase):
         msgs.append((LEGACY_NAVI_RAMP_4DC_MSG, math.nan))
         alt_msgs.append((CANFD_NAVI_STATUS_MSG, math.nan))
     msgs.append((LEGACY_NAVI_PROFILE_4B8_MSG, math.nan))
+    msgs.append(("LOCAL_TIME", math.nan))
     if not (CP.flags & HyundaiFlags.CANFD_ALT_BUTTONS):
       # TODO: this can be removed once we add dynamic support to vl_all
       msgs += [

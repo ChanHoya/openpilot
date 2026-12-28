@@ -575,7 +575,7 @@ class StockLongitudinalPlanner:
       and v_lead > 0.45
       and v_rel > 0.40
       and a_lead_depart_ok
-      and not camera_bump_capped
+      and not camera_bump_suppress_boost
       and curve_offset >= -0.05
       and traffic_dec.a_cap is None
       and not traffic_dec.force_should_stop
@@ -583,7 +583,7 @@ class StockLongitudinalPlanner:
       and output_a_target_e2e_raw > -0.8
     )
     if lead_departing:
-      depart_cap = float(np.interp(d_rel, [3.1, 6.0], [0.28, 0.50]))
+      depart_cap = float(np.interp(d_rel, [3.1, 6.0], [0.30, 0.60]))
       depart_floor = min(output_a_target_mpc, depart_cap)
       if output_a_target_e2e < depart_floor:
         output_a_target_e2e = max(output_a_target_e2e, depart_floor)
@@ -601,14 +601,46 @@ class StockLongitudinalPlanner:
       and not traffic_dec.suppress_accel_boost
       and traffic_dec.a_cap is None
       and not traffic_dec.force_should_stop
-      and not camera_bump_capped
+      and not camera_bump_suppress_boost
       and curve_offset >= -0.05
       and output_a_target_e2e_raw > -0.8
     ):
-      recede_cap = float(np.interp(v_rel, [0.35, 1.20], [0.30, 0.55]))
+      recede_cap = float(np.interp(v_rel, [0.35, 1.20], [0.35, 0.65]))
       recede_floor = min(output_a_target_mpc, recede_cap)
       if output_a_target_e2e < recede_floor:
         output_a_target_e2e = max(output_a_target_e2e, recede_floor)
+
+    # Low-speed active-departure catch-up: lift sluggish MPC startup lag safely
+    # when a confirmed radar lead pulls away and accelerates, without exceeding
+    # raw E2E intent or cruise acceleration, and never overriding braking/hold.
+    if (
+      v_ego < 4.5
+      and lead_status
+      and lead_radar
+      and d_rel > 3.6
+      and v_lead > 0.80
+      and v_rel > 0.50
+      and a_lead >= 0.25
+      and output_a_target_mpc > 0.0
+      and output_a_target_e2e_raw > 0.15
+      and not camera_bump_suppress_boost
+      and curve_offset >= -0.05
+      and traffic_dec.a_cap is None
+      and not traffic_dec.force_should_stop
+      and not traffic_dec.suppress_accel_boost
+      and (not output_should_stop_e2e or lead_departing)
+    ):
+      launch_catchup = min(
+        float(np.interp(v_rel, [0.50, 1.50], [0.40, 0.80]))
+        * float(np.interp(d_rel, [3.6, 5.5], [0.55, 1.0]))
+        * float(np.interp(a_lead, [0.25, 0.85], [0.70, 1.0])),
+        output_a_target_e2e_raw,
+        self.a_cruise,
+      )
+      if output_a_target_mpc < launch_catchup:
+        output_a_target_mpc = launch_catchup
+      if output_a_target_e2e < launch_catchup:
+        output_a_target_e2e = launch_catchup
 
     # Low-speed close-behind-radar-lead E2E premature-stop guard: prevent Scarab e2e
     # from halting 4.6..7.7m short of a stopped/crawling confirmed radar lead while
@@ -620,7 +652,7 @@ class StockLongitudinalPlanner:
       and lead_radar
       and v_lead < 1.0
       and (stop_dist_mpc + 0.4) < d_rel < 8.5
-      and not camera_bump_capped
+      and not camera_bump_suppress_boost
       and curve_offset >= -0.05
       and traffic_dec.a_cap is None
       and not traffic_dec.force_should_stop

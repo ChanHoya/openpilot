@@ -102,3 +102,32 @@ def test_ev4_camera_lane_position(packed, expected):
   p.update([(1_000_000_000, [frame])])
   assert ev4_lane_position(p, 1_000_000_000) == expected
   assert ev4_lane_position(p, 1_200_000_000) == (0, 0)
+
+
+def test_local_time_ignored_for_alive_and_survives_startup_burst():
+  from opendbc.car import Bus, structs
+  from opendbc.car.hyundai.carstate import CarState
+  from opendbc.car.hyundai.values import CAR, HyundaiFlags
+
+  cp = structs.CarParams(
+    carFingerprint=CAR.GENESIS_G80_2ND_GEN_FL,
+    flags=int(HyundaiFlags.CANFD | HyundaiFlags.CANFD_CAMERA_SCC),
+  )
+  parser = CarState.get_can_parsers_canfd(None, cp)[Bus.pt]
+  assert parser.message_states[0x4F0].ignore_alive is True
+
+  packer = CANPacker('hyundai_canfd_generated')
+  frame = packer.make_can_msg('LOCAL_TIME', parser.bus, {})
+  # Simulate startup 11-frame clock sync burst in 1.0 s (which used to learn 11 Hz / 909 ms timeout)
+  t_ns = 8_000_000_000
+  for i in range(11):
+    t_ns = 8_000_000_000 + i * 100_000_000
+    parser.update([(t_ns, [frame])])
+  # Followed by steady-state 1.05 s gaps with empty ticks in between
+  for step in range(4):
+    base = t_ns + step * 1_050_000_000
+    for tick in range(10):
+      parser.update([(base + tick * 100_000_000, [])])
+      assert parser.can_valid is True
+    parser.update([(base + 1_050_000_000, [frame])])
+    assert parser.can_valid is True

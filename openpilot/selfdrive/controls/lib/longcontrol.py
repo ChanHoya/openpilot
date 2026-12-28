@@ -210,9 +210,22 @@ class LongControl:
       if soft_hold_active:
         output_accel = self.CP.stopAccel
       elif self.stock_longitudinal_mode:
+        v_ego = float(CS.vEgo)
+        standstill = bool(getattr(CS, "standstill", False))
+        lead_one = getattr(radarState, "leadOne", None) if radarState is not None else None
+        d_rel_l = float(getattr(lead_one, "dRel", 999.0)) if (lead_one is not None and bool(getattr(lead_one, "status", False))) else 999.0
+        close_bumper = math.isfinite(d_rel_l) and d_rel_l < 2.2
         if output_accel > self.CP.stopAccel:
           output_accel = min(output_accel, 0.0)
-          output_accel -= 1.0 * DT_CTRL
+          if not standstill and v_ego > 0.25:
+            if close_bumper:
+              rolling_floor = min(output_accel, -1.25)
+              output_accel = max(rolling_floor, output_accel - 0.65 * DT_CTRL)
+            else:
+              rolling_floor = min(output_accel, -0.85)
+              output_accel = max(rolling_floor, output_accel - 0.35 * DT_CTRL)
+          else:
+            output_accel -= 1.0 * DT_CTRL
       # Restore the original one-way ramp. Do not unwind stronger braking.
       elif output_accel > self.stopping_accel:
         output_accel = min(output_accel, 0.0)
@@ -267,9 +280,10 @@ class LongControl:
           self.pid.reset()
           acc_ff = 0.0
           if v_ego < 10.5 and a_target_ff > 0.12:
-            v_acc_w = float(np.clip(np.interp(v_ego, [1.4, 2.5, 5.5, 8.5, 10.5], [0.0, 1.0, 0.90, 0.65, 0.0]), 0.0, 1.0))
+            v_acc_w = float(np.clip(np.interp(v_ego, [0.45, 1.5, 5.5, 8.5, 10.5], [0.0, 1.0, 0.90, 0.65, 0.0]), 0.0, 1.0))
             a_acc_w = float(np.clip(np.interp(a_target_ff, [0.12, 0.40], [0.0, 1.0]), 0.0, 1.0))
             lead_acc_scale = 1.0
+            lead_launch_extra = 0.0
             lead_one = getattr(radarState, "leadOne", None) if radarState is not None else None
             if lead_one is not None and bool(getattr(lead_one, "status", False)):
               d_rel_l = float(getattr(lead_one, "dRel", 999.0))
@@ -281,7 +295,16 @@ class LongControl:
                 vr_fade = float(np.clip(np.interp(v_rel_l, [-0.20, 0.50], [0.0, 1.0]), 0.0, 1.0))
                 lead_ok = max(al_fade, vr_fade) if a_lead_l > -0.25 else 0.0
                 lead_acc_scale = 1.0 - d_close_w * (1.0 - lead_ok)
-            acc_ff = 0.18 * v_acc_w * a_acc_w * lead_acc_scale
+              if (bool(getattr(lead_one, "radar", True)) and v_ego < 3.5
+                  and math.isfinite(d_rel_l) and math.isfinite(v_rel_l) and math.isfinite(a_lead_l)
+                  and d_rel_l > 3.2 and v_rel_l > 0.50 and a_lead_l > 0.25):
+                lead_launch_extra = (
+                  0.06
+                  * float(np.clip(np.interp(v_ego, [0.45, 1.2, 2.8, 3.5], [0.0, 1.0, 1.0, 0.0]), 0.0, 1.0))
+                  * float(np.clip(np.interp(v_rel_l, [0.50, 1.0], [0.0, 1.0]), 0.0, 1.0))
+                  * float(np.clip(np.interp(a_lead_l, [0.25, 0.60], [0.0, 1.0]), 0.0, 1.0))
+                )
+            acc_ff = 0.18 * v_acc_w * a_acc_w * lead_acc_scale + lead_launch_extra * a_acc_w
           uh_ff = 0.0
           if math.isfinite(pitch) and pitch > 0.02 and v_ego < 12.5 and a_target_ff > 0.08:
             v_uh_w = float(np.clip(np.interp(v_ego, [2.5, 4.0, 9.5, 12.5], [0.0, 1.0, 0.80, 0.0]), 0.0, 1.0))

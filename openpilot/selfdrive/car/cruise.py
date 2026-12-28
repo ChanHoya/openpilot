@@ -231,6 +231,13 @@ class VCruiseCarrot:
     self._brake_pressed_count = 0
     self._soft_hold_count = 0
     self._soft_hold_active = 0
+    self.lead_status = False
+    self.lead_radar = False
+    self.v_lead = 0.0
+    self.a_lead = 0.0
+    self._soft_hold_had_lead = False
+    self._soft_hold_lead_d_min = None
+    self._soft_hold_depart_cnt = 0
     self.soft_hold_on_cancel = self.params.get_bool("SoftHoldOnCancel")
     self._cruise_ready = False
     self._cruise_cancel_state = False
@@ -401,6 +408,15 @@ class VCruiseCarrot:
       self.d_rel = lead.dRel if lead.status else 0
       self.v_rel = lead.vRel if lead.status else 0
       self.v_lead_kph = lead.vLeadK * CV.MS_TO_KPH if lead.status else 0
+      self.lead_status = bool(lead.status)
+      self.lead_radar = bool(getattr(lead, "radar", False)) if lead.status else False
+      self.v_lead = float(getattr(lead, "vLead", 0.0) or 0.0) if lead.status else 0.0
+      self.a_lead = float(getattr(lead, "aLeadK", 0.0) or 0.0) if lead.status else 0.0
+    else:
+      self.lead_status = False
+      self.lead_radar = False
+      self.v_lead = 0.0
+      self.a_lead = 0.0
     if sm.alive['drivingModelData']:
       self.model_v_kph = sm['drivingModelData'].action.desiredVelocity * CV.MS_TO_KPH
 
@@ -992,6 +1008,69 @@ class VCruiseCarrot:
     self._soft_hold_active = 2
     self._cruise_control(1, -1, "Cruise on (soft hold)", allow_cancel_state=self.soft_hold_on_cancel)
 
+  def _update_soft_hold_lead_release(self, CS, CC):
+    if self._soft_hold_active <= 0:
+      self._soft_hold_had_lead = False
+      self._soft_hold_lead_d_min = None
+      self._soft_hold_depart_cnt = 0
+      return
+
+    had_lead = bool(getattr(self, "_soft_hold_had_lead", False))
+    d_min = getattr(self, "_soft_hold_lead_d_min", None)
+    depart_cnt = int(getattr(self, "_soft_hold_depart_cnt", 0))
+
+    lead_status = bool(getattr(self, "lead_status", False))
+    lead_radar = bool(getattr(self, "lead_radar", False))
+    d_rel = float(getattr(self, "d_rel", 0.0) or 0.0)
+    v_rel = float(getattr(self, "v_rel", 0.0) or 0.0)
+    v_lead = float(getattr(self, "v_lead", 0.0) or 0.0)
+    a_lead = float(getattr(self, "a_lead", 0.0) or 0.0)
+    traffic_state = int(getattr(self, "trafficState", 0) or 0)
+
+    radar_lead_ok = (
+      lead_status and lead_radar
+      and math.isfinite(d_rel) and math.isfinite(v_lead)
+      and math.isfinite(v_rel) and math.isfinite(a_lead)
+      and (0.3 < d_rel < 15.0)
+    )
+    if radar_lead_ok:
+      if not had_lead and d_rel < 9.0 and v_lead < 1.5:
+        had_lead = True
+        d_min = d_rel
+      elif had_lead:
+        d_min = d_rel if d_min is None else min(d_min, d_rel)
+
+    if self._soft_hold_active == 2:
+      can_release = (
+        bool(getattr(CC, "enabled", False))
+        and not bool(getattr(CS, "brakePressed", False))
+        and not bool(getattr(CS, "gasPressed", False))
+        and not bool(getattr(self, "_cruise_cancel_state", False))
+        and not bool(getattr(self, "_hold_interlock_active", False))
+        and getattr(CS, "gearShifter", None) == GearShifter.drive
+        and float(getattr(CS, "vEgo", 0.0)) < 0.5
+        and traffic_state != 1
+        and had_lead and d_min is not None and radar_lead_ok
+        and d_rel >= 1.5 and (d_rel - d_min) >= 0.35
+        and v_lead >= 0.65 and v_rel >= 0.55 and a_lead >= -0.25
+      )
+      if can_release:
+        depart_cnt += 1
+        if depart_cnt >= 20:
+          self._soft_hold_active = 0
+          had_lead = False
+          d_min = None
+          depart_cnt = 0
+          self._add_log("Soft hold off (lead departing)")
+      else:
+        depart_cnt = max(0, depart_cnt - 2)
+    else:
+      depart_cnt = 0
+
+    self._soft_hold_had_lead = had_lead
+    self._soft_hold_lead_d_min = d_min
+    self._soft_hold_depart_cnt = depart_cnt
+
   def _update_cruise_state(self, CS, CC, v_cruise_kph):
     if not CC.enabled:
       self._paddle_resume_kph = 0
@@ -1006,10 +1085,7 @@ class VCruiseCarrot:
       elif self.v_cruise_kph < self.v_ego_kph_set:
         self.v_cruise_kph = self.v_ego_kph_set
 
-    if self._soft_hold_active > 0:
-      #self.events.append(EventName.softHold)
-      #self._cruise_cancel_state = False
-      pass
+    self._update_soft_hold_lead_release(CS, CC)
 
     if not self.disengage_on_accelerator and self._gas_tok and self.v_ego_kph_set >= self.autoGasTokSpeed:
       if not CC.enabled:

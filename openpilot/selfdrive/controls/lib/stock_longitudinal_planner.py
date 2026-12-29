@@ -647,7 +647,7 @@ class StockLongitudinalPlanner:
     # preserving hard E2E braking (raw <= -1.0), traffic-light stops, and MPC stopping.
     stop_dist_mpc = float(getattr(self.mpc, "stop_distance", 4.0) or 4.0)
     close_radar_creep_gap = bool(
-      v_ego < 3.5
+      v_ego < 1.8
       and lead_status
       and lead_radar
       and v_lead < 1.0
@@ -657,6 +657,7 @@ class StockLongitudinalPlanner:
       and traffic_dec.a_cap is None
       and not traffic_dec.force_should_stop
       and output_a_target_e2e_raw > -1.0
+      and (output_should_stop_e2e or output_a_target_e2e_raw > -0.45)
     )
     e2e_gap_hold_suppress = False
     if close_radar_creep_gap:
@@ -684,7 +685,7 @@ class StockLongitudinalPlanner:
       output_a_target = min(output_a_target, curve_offset)
     if (output_should_stop_e2e and not e2e_gap_hold_suppress and not lead_departing
         and 0.24 <= v_ego < 1.5 and not (lead_status and v_rel > 0.5)):
-      output_a_target = min(output_a_target, -0.22)
+      output_a_target = min(output_a_target, -0.30 if v_ego < 1.0 else -0.22)
     if traffic_dec.a_cap is not None:
       output_a_target = min(output_a_target, traffic_dec.a_cap)
     final_should_stop = stock_should_stop(
@@ -737,6 +738,7 @@ class StockLongitudinalPlanner:
       soft_hold_active=soft_hold_active,
       blinker_active=blinker_active,
       lane_change_active=lane_change_active,
+      traffic_stopping=bool(traffic_dec.a_cap is not None or traffic_dec.traffic_state == 1),
     )
     self.output_a_target = float(np.clip(shaped.a_target, ACCEL_MIN, ACCEL_MAX))
     self.traffic_observer.update(

@@ -109,6 +109,7 @@ class StockComfortShaper:
     soft_hold_active: bool = False,
     blinker_active: bool = False,
     lane_change_active: bool = False,
+    traffic_stopping: bool = False,
   ) -> StockShapeResult:
     a_in = _safe_float(a_raw, 0.0)
     if reset_state or soft_hold_active:
@@ -266,12 +267,12 @@ class StockComfortShaper:
           shaped = True
           lead_anticipated = True
 
-    # 1b) Low-speed stopped/very-slow lead early kinematic approach (14..46 km/h radar, 18..50 km/h high-prob vision)
+    # 1b) Low-speed stopped/very-slow lead early kinematic approach (20..46 km/h radar, 18..50 km/h high-prob vision)
     if (lead_status and lead_radar and not (blinker_active or lane_change_active)
-        and 14.0 <= v_kph <= 46.0 and v_lead_safe < 1.4 and v_rel_safe < -2.6
+        and 20.0 <= v_kph <= 46.0 and v_lead_safe < 1.4 and v_rel_safe < -2.6
         and 10.0 < d_safe < 50.0):
       w_1b = (
-        float(np.interp(v_kph, [14.0, 18.0, 42.0, 46.0], [0.0, 1.0, 1.0, 0.0]))
+        float(np.interp(v_kph, [20.0, 26.0, 42.0, 46.0], [0.0, 1.0, 1.0, 0.0]))
         * float(np.interp(-v_rel_safe, [2.6, 3.8], [0.0, 1.0]))
         * float(np.interp(v_lead_safe, [0.8, 1.4], [1.0, 0.0]))
       )
@@ -280,12 +281,12 @@ class StockComfortShaper:
         a_req_kin = -(v_safe ** 2) / (2.0 * d_avail)
         dh_extra = float(np.clip((-pitch_safe - 0.02) * 4.0, 0.0, 0.30)) if pitch_safe < -0.02 else 0.0
         a_early_raw = a_req_kin * 1.15 - dh_extra
-        if a_early_raw < -0.45:
-          a_early_stop = float(np.clip(a_early_raw, -1.35, -0.45))
+        if a_early_raw < -0.60:
+          a_early_stop = float(np.clip(a_early_raw, -1.35, -0.55))
           if target > a_early_stop:
             a_1b_blended = target + w_1b * (a_early_stop - target)
-            if a_1b_blended < min(prev_before, -0.45):
-              a_1b_blended = min(a_in, max(a_1b_blended, min(prev_before, -0.45) - 2.5 * self.dt))
+            if a_1b_blended < min(prev_before, -0.55):
+              a_1b_blended = min(a_in, max(a_1b_blended, min(prev_before, -0.55) - 2.5 * self.dt))
             if target > a_1b_blended:
               target = a_1b_blended
               shaped = True
@@ -352,19 +353,21 @@ class StockComfortShaper:
         shaped = True
 
     # 3) Final-stop comfort flare ("limousine stop", #3c)
-    # Disabled on steep downhills (pitch < -0.035) and close bumper gaps (d < 3.4m) so braking is never softened unsafely.
-    if (lead_status and not fcw and not should_stop and ttc >= 2.5
-        and 0.18 < v_safe < 3.2 and target < -0.18
-        and -0.035 <= pitch_safe < 0.055 and d_safe >= 3.4):
+    # Disabled during traffic-light stops, steep downhills (pitch < -0.035),
+    # close bumper gaps (d < 3.4m), and far lead distances (d > 7.5m).
+    if (lead_status and not traffic_stopping and not fcw and not should_stop and ttc >= 2.5
+        and 0.18 < v_safe < 2.0 and target < -0.26
+        and -0.035 <= pitch_safe < 0.055 and 3.4 <= d_safe <= 7.5):
       grade_w = float(np.interp(pitch_safe, [-0.035, -0.01, 0.0, 0.03, 0.055], [0.25, 0.70, 0.85, 0.55, 0.0]))
+      v_flare_w = float(np.clip(np.interp(v_safe, [0.4, 1.5, 2.0], [1.0, 0.70, 0.0]), 0.0, 1.0))
       dh_ref = float(np.clip((-pitch_safe) * 12.0, 0.0, 0.45)) if pitch_safe < 0.0 else 0.0
-      stop_ref = float(np.interp(v_safe, [0.3, 2.5], [3.1, 4.0])) + dh_ref
+      stop_ref = float(np.interp(v_safe, [0.3, 2.0], [3.1, 3.8])) + dh_ref
       d_stop_margin = d_safe - stop_ref
-      if grade_w > 0.0 and d_stop_margin > 0.45 and v_rel_safe > -2.5:
+      if grade_w * v_flare_w > 0.0 and d_stop_margin > 0.45 and v_rel_safe > -2.5:
         a_req_stop = -(v_safe ** 2) / (2.0 * d_stop_margin)
         if a_req_stop > target + 0.08:
-          flare_target = max(target, min(a_req_stop - 0.12, -0.18))
-          target = target + grade_w * (flare_target - target)
+          flare_target = max(target, min(a_req_stop - 0.14, -0.26))
+          target = target + (grade_w * v_flare_w) * (flare_target - target)
           shaped = True
           stop_flared = True
 

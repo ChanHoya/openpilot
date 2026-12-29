@@ -1949,3 +1949,139 @@ def test_longcontrol_rolling_stop_ramp_and_early_launch_acc_ff():
   assert out_0 == pytest.approx(0.45, abs=1e-6)
   out_11, _, _ = LongControl(cp_hyundai, stock_longitudinal_mode=True).update(True, _make_cs(11.0, 0.10), _make_plan(0.45), [-3.5, 2.0], 0.0, rs_none)
   assert out_11 == pytest.approx(0.45, abs=1e-6)
+
+
+def test_long_creep_fixes_flare_step1b_creep_gap_and_traffic_stop():
+  from openpilot.selfdrive.controls.lib.stock_comfort_shaper import StockComfortShaper
+  from openpilot.selfdrive.controls.lib.stock_traffic_stop import StockTrafficStopController, TRAFFIC_STATE_RED
+
+  # Fix A1: 1da--3 shape — traffic_stopping=True disables Step 3 limousine flare at v=8.3 kph, d=13.0m
+  sh = StockComfortShaper(dt=0.05)
+  sh.reset(-0.82)
+  r_tl = sh.shape(
+    a_raw=-0.82, v_ego=8.3 / 3.6, pitch=0.0,
+    lead_status=True, lead_radar=False, d_rel=13.0, v_rel=-2.0, v_lead=0.2, a_lead=0.0,
+    traffic_stopping=True,
+  )
+  assert r_tl.stop_flared is False
+  assert r_tl.a_target == pytest.approx(-0.82, abs=1e-6)
+
+  # Fix A2: 1d8--8 shape — Step 3 disabled above 2.0 m/s / d > 7.5m, still softly flares at v=1.5 m/s, d=6.0m
+  sh.reset(-0.81)
+  r_far = sh.shape(
+    a_raw=-0.81, v_ego=8.0 / 3.6, pitch=0.0,
+    lead_status=True, lead_radar=True, d_rel=10.3, v_rel=-2.3, v_lead=0.0, a_lead=0.0,
+  )
+  assert r_far.stop_flared is False
+  assert r_far.a_target == pytest.approx(-0.81, abs=1e-6)
+
+  sh.reset(-0.85)
+  r_near = sh.shape(
+    a_raw=-0.85, v_ego=1.5, pitch=0.0,
+    lead_status=True, lead_radar=True, d_rel=6.0, v_rel=-1.5, v_lead=0.0, a_lead=0.0,
+  )
+  assert r_near.stop_flared is True
+  assert r_near.a_target <= -0.26
+
+  # Fix B1: close_radar_creep_gap must NOT weaken active Scarab braking (-0.75, should_stop=False)
+  class FakeSlowMpc:
+    def __init__(self, v_ego):
+      self.source = log.LongitudinalPlan.LongitudinalPlanSource.lead0
+      self.t_follow = 1.05
+      self.stop_distance = 3.8
+      self.desired_distance = 5.0
+      self.a_change_cost = 200.0
+      self.crash_cnt = 0
+      self.solve_time = 0.001
+      self.v_solution = v_ego - 0.30 * np.asarray(T_IDXS, dtype=float)
+      self.a_solution = np.full(N + 1, -0.30)
+      self.j_solution = np.zeros(N)
+    def set_weights(self, *a, **kw): pass
+    def set_cur_state(self, *a, **kw): pass
+    def update(self, *a, **kw): pass
+
+  cp = NS(openpilotLongitudinalControl=True, longitudinalActuatorDelay=0.2, vEgoStopping=0.3)
+  params = NS(get_int=lambda _k: 0, get_bool=lambda _k: False)
+  for v_ego in (1.5, 2.2):
+    planner = StockLongitudinalPlanner(cp, init_v=v_ego, init_a=-0.6, mpc=FakeSlowMpc(v_ego), params=params)
+    lead = NS(status=True, radar=True, dRel=7.7, vLead=0.0, vRel=-v_ego, aLeadK=0.0, aLeadTau=1.5, modelProb=0.95)
+    mv2 = _fake_model_v2(v_x=v_ego, action_accel=-0.75, should_stop=False)
+    sm = _make_sm(v_ego=v_ego, v_cruise=50.0, lead0=lead, model_v2=mv2)
+    sm["controlsState"].curvature = 0.0
+    sm["carState"].steeringAngleDeg = 0.0
+    sm["carState"].leftBlinker = False
+    sm["carState"].gasPressed = False
+    sm["carState"].brakePressed = False
+    planner.update(sm)
+    assert planner.output_a_target_base <= -0.70
+
+  # Fix B2: Step 1b must NOT over-brake at 19.2 kph, d=25.4m (1da--10) or 20.4 kph, d=30.1m (1d9--3)
+  sh_1b_19 = StockComfortShaper(dt=0.05)
+  sh_1b_19.reset(-0.35)
+  r_1b_19 = sh_1b_19.shape(
+    a_raw=-0.35, v_ego=19.2 / 3.6, lead_status=True, lead_radar=True,
+    d_rel=25.4, v_rel=-19.2 / 3.6, v_lead=0.0, a_lead=0.0, stop_dist=3.5,
+  )
+  assert r_1b_19.lead_anticipated is False
+  assert r_1b_19.a_target == pytest.approx(-0.35, abs=1e-6)
+
+  sh_1b_20 = StockComfortShaper(dt=0.05)
+  sh_1b_20.reset(-0.35)
+  r_1b_20 = sh_1b_20.shape(
+    a_raw=-0.35, v_ego=20.4 / 3.6, lead_status=True, lead_radar=True,
+    d_rel=30.1, v_rel=-20.4 / 3.6, v_lead=0.0, a_lead=0.0, stop_dist=3.5,
+  )
+  assert r_1b_20.a_target >= -0.40
+
+  # Fix C1: StockTrafficStopController detects red stop at 15 kph inside a 65 kph HDA zone
+  class _SM(dict):
+    def __init__(self, d):
+      super().__init__(d)
+      self.seen = {k: True for k in d}
+      self.alive = {k: True for k in d}
+      self.valid = {k: True for k in d}
+      self.recv_time = {k: time.monotonic() for k in d}
+
+  def _mv2_stop(v_x, x_end, action_a=-0.6):
+    return NS(
+      position=NS(x=np.linspace(0.0, x_end, 33), y=np.zeros(33), t=np.linspace(0.0, 10.0, 33)),
+      velocity=NS(x=np.linspace(v_x, 0.0, 33)),
+      action=NS(desiredAcceleration=action_a, shouldStop=(v_x < 1.0)),
+    )
+
+  ctrl = StockTrafficStopController(dt=0.05, enable_signal_runtime=False)
+  sm_hda = _SM({
+    "modelV2": _mv2_stop(15.0 / 3.6, 18.0, -0.6),
+    "radarState": NS(leadOne=NS(status=False), leadTwo=NS(status=False)),
+  })
+  dec_hda = None
+  for _ in range(10):
+    dec_hda = ctrl.update(
+      sm=sm_hda, v_ego=15.0 / 3.6, v_cruise=65.0 / 3.6, e2e_accel=-0.6,
+      camera_bump_capped=True, traffic_light_detect_mode=1, signal_assist_mode=2,
+    )
+  assert ctrl.state == "stopping"
+  assert dec_hda.traffic_state == TRAFFIC_STATE_RED
+
+  # Still suppressed when actually near the camera cap (64 kph vs 65 kph)
+  ctrl_cap = StockTrafficStopController(dt=0.05, enable_signal_runtime=False)
+  sm_cap = _SM({
+    "modelV2": _mv2_stop(64.0 / 3.6, 40.0, -0.6),
+    "radarState": NS(leadOne=NS(status=False), leadTwo=NS(status=False)),
+  })
+  for _ in range(10):
+    ctrl_cap.update(
+      sm=sm_cap, v_ego=64.0 / 3.6, v_cruise=65.0 / 3.6, e2e_accel=-0.6,
+      camera_bump_capped=True, traffic_light_detect_mode=1, signal_assist_mode=2,
+    )
+  assert ctrl_cap.state == "cruise"
+
+  # Fix C2: 1da--9 shape — stopping at v=1.7 kph (0.47 m/s), d_stop=0.6m, uphill +3.7% holds <= -0.35
+  ctrl_up = StockTrafficStopController(dt=0.05, enable_signal_runtime=False)
+  ctrl_up.state = "stopping"
+  ctrl_up.actual_stop_distance = 0.6
+  dec_up = ctrl_up.update(
+    sm=_SM({"modelV2": _mv2_stop(0.47, 0.6, -0.18), "radarState": NS(leadOne=NS(status=False), leadTwo=NS(status=False))}),
+    v_ego=0.47, pitch=0.037, e2e_accel=-0.18, traffic_light_detect_mode=1, signal_assist_mode=2,
+  )
+  assert dec_up.a_cap is not None and dec_up.a_cap <= -0.35

@@ -266,8 +266,9 @@ class StockTrafficStopController:
       desired_source in CURVE_OR_BUMP_SOURCES
       or (desired_source in CAMERA_SOURCES and (desired_speed_kph <= 0.0 or v_kph > desired_speed_kph + 2.0))
     )
+    camera_bump_active = bool(camera_bump_capped and (v_cruise <= 0.0 or v_safe >= v_cruise - 2.5))
     non_signal = bool(
-      camera_bump_capped
+      camera_bump_active
       or curve_offset <= -0.15
       or lat_accel >= 0.80
       or source_blocks_stop
@@ -465,10 +466,11 @@ class StockTrafficStopController:
       else:
         a_req = -(v_safe ** 2) / (2.0 * max(1.0, d_stop))
         dh_extra = float(np.clip((-pitch_safe - 0.02) * 4.0, 0.0, 0.30)) if pitch_safe < -0.02 else 0.0
-        a_stop = float(np.clip(a_req * 1.08 - dh_extra, -2.20, -0.20))
-        if v_safe < 2.2 and d_stop > 0.8 and pitch_safe >= -0.03:
-          flare = max(a_stop, min(a_req - 0.12, -0.20))
-          w_f = float(np.clip(np.interp(v_safe, [0.25, 2.2], [1.0, 0.0]), 0.0, 1.0))
+        finish_floor = -0.35 if (v_safe < 1.5 and d_stop < 2.0) else -0.20
+        a_stop = float(np.clip(a_req * 1.08 - dh_extra, -2.20, finish_floor))
+        if v_safe < 1.8 and d_stop > 1.2 and pitch_safe >= -0.03:
+          flare = max(a_stop, min(a_req - 0.14, -0.25))
+          w_f = float(np.clip(np.interp(v_safe, [0.35, 1.8], [0.85, 0.0]), 0.0, 0.85))
           a_stop = a_stop + w_f * (flare - a_stop)
       a_cap = min(e2e_a, a_stop) if a_stop < 0.0 else a_stop
 

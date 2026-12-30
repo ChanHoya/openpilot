@@ -29,8 +29,8 @@ from opendbc.car.pedal_interceptor import (PEDAL_INTERCEPTOR_BUS,
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
 
-from datetime import datetime
-from zoneinfo import ZoneInfo
+from datetime import UTC, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 
 ButtonType = structs.CarState.ButtonEvent.Type
@@ -261,10 +261,10 @@ def update_canfd_auto_hold_interlock_state(avh_state: int, avh_lamp: int, oem_ho
   return oem_hold_latched, release_grace_frames
 
 
-def _get_legacy_button_capabilities(fingerprint: dict[int, int]) -> tuple[bool, bool, bool]:
+def _get_legacy_button_capabilities(fingerprint: dict[int, int], *, clu11_cruise: bool = False) -> tuple[bool, bool, bool]:
   return (
     LEGACY_LFA_BUTTON_ADDR in fingerprint,
-    LEGACY_CRUISE_BUTTON_ALT_ADDR in fingerprint,
+    not clu11_cruise and LEGACY_CRUISE_BUTTON_ALT_ADDR in fingerprint,
     LEGACY_LFA_BUTTON_ALT_ADDR in fingerprint,
   )
 
@@ -577,8 +577,9 @@ class CarState(CarStateBase):
       ecu_disabled = True
 
 
+    clu11_cruise = any(cfg.safetyParam & HyundaiSafetyFlags.CLU11_CRUISE_BUTTONS for cfg in CP.safetyConfigs)
     self.HAS_LFA_BUTTON, self.CRUISE_BUTTON_ALT, self.CRUISE_BUTTON_LFA = (
-      _get_legacy_button_capabilities(fingerprints[0])
+      _get_legacy_button_capabilities(fingerprints[0], clu11_cruise=clu11_cruise)
     )
 
     cam_bus = CanBus(CP).CAM
@@ -590,7 +591,17 @@ class CarState(CarStateBase):
     self.LOCAL_TIME = True if 1264 in fingerprints[pt_bus] else False
 
     self.cp_bsm = None
-    self.time_zone = "UTC"
+    self.time_zone = None
+    self.time_zones = {}
+    if self.LOCAL_TIME and CP.flags & HyundaiFlags.CANFD:
+      # HDA can report "unknown" at startup. Keep zone-file I/O out of update.
+      for code, name in NUMERIC_TO_TZ.items():
+        try:
+          self.time_zones[code] = ZoneInfo(name)
+        except ZoneInfoNotFoundError:
+          continue
+      # Exercise timestamp's non-UTC conversion before the first LOCAL_TIME frame.
+      datetime(2000, 1, 1, tzinfo=timezone(timedelta(hours=1))).timestamp()
 
     self.cp = None
     self.cp_cam = None
@@ -3438,6 +3449,19 @@ class CarState(CarStateBase):
       if replies and any(sid == 0x50 and sub == 0x03 for sid, sub in zip(replies["SID"], replies["SUB"])):
         self.aprk_ack_nanos = parser._last_update_nanos
 
+  def _local_time_ms(self, lt, country_code: int) -> int:
+    if self.time_zone is None:
+      self.time_zone = self.time_zones.get(country_code)
+      if self.time_zone is None and (country_code in (0, 1023) or country_code in NUMERIC_TO_TZ):
+        return 0  # Unknown at startup or missing zone data. Wait for a usable offset.
+    # Retain the UTC fallback for other unmapped countries without latching it.
+    try:
+      dt = datetime(2000 + int(lt["YEAR"]), int(lt["MONTH"]), int(lt["DATE"]),
+                    int(lt["HOURS"]), int(lt["MINUTES"]), int(lt["SECONDS"]), tzinfo=self.time_zone or UTC)
+      return int(dt.timestamp() * 1000)
+    except (ValueError, OverflowError):
+      return 0
+
   def update_canfd(self, can_parsers) -> structs.CarState:
     cp = can_parsers[Bus.pt]
     cp_cam = can_parsers[Bus.cam]
@@ -3667,10 +3691,6 @@ class CarState(CarStateBase):
       if int(self.hda_info_4a3["MapSource"]) == 2:
         speed_limit_cam = True
 
-      if self.time_zone == "UTC":
-        country_code = int(self.hda_info_4a3["CountryCode"])
-        self.time_zone = ZoneInfo(NUMERIC_TO_TZ.get(country_code, "UTC"))
-
     if self.canfd_wrapped_navi:
       speed_limit_cam = self._update_pv5_camera_warning(cp, cp_alt)
     elif (self.CP.carFingerprint == CAR.GENESIS_GV80_PE and self.is_metric and ret.speedLimit == 0 and
@@ -3713,15 +3733,8 @@ class CarState(CarStateBase):
         #ret.cruiseState.nonAdaptive = cp.vl["MANUAL_SPEED_LIMIT_ASSIST"]["MSLA_ENABLED"] == 1
         ret.cruiseState.nonAdaptive = self.manual_speed_limit_assist["MSLA_ENABLED"] == 1
 
-    if self.LOCAL_TIME and self.time_zone != "UTC":
-      lt = cp.vl["LOCAL_TIME"]
-      y, m, d, H, M, S = int(lt["YEAR"]) + 2000, int(lt["MONTH"]), int(lt["DATE"]), int(lt["HOURS"]), int(lt["MINUTES"]), int(lt["SECONDS"])
-      try:
-        dt_local = datetime(y, m, d, H, M, S, tzinfo=self.time_zone)
-        ret.datetime = int(dt_local.timestamp() * 1000)
-      except:
-        #print(f"Error parsing local time: {y}-{m}-{d} {H}:{M}:{S} in {self.time_zone}")
-        pass
+    if self.LOCAL_TIME and self.hda_info_4a3 is not None:
+      ret.datetime = self._local_time_ms(cp.vl["LOCAL_TIME"], int(self.hda_info_4a3["CountryCode"]))
 
     prev_cruise_buttons = self.cruise_buttons[-1]
     #self.cruise_buttons.extend(cp.vl_all[self.cruise_btns_msg_canfd]["CRUISE_BUTTONS"])

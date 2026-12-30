@@ -675,11 +675,14 @@ class StockLongitudinalPlanner:
       and (v_ego < 0.24 or (lead_status and d_rel <= 2.8))
     )
 
+    lead_two = getattr(sm["radarState"], "leadTwo", None)
+    has_any_lead = bool(lead_status or bool(getattr(lead_two, "status", False)))
     candidates = [
-      (output_a_target_mpc, self.mpc.source, output_should_stop_mpc),
       (self.a_cruise, LongitudinalPlanSource.cruise, cruise_should_stop),
       (output_a_target_e2e, LongitudinalPlanSource.e2e, e2e_stop_gated),
     ]
+    if has_any_lead or output_a_target_mpc >= -0.50 or self.fcw:
+      candidates.insert(0, (output_a_target_mpc, self.mpc.source, output_should_stop_mpc))
     output_a_target, self.mpc.source, _ = min(candidates, key=lambda c: c[0])
     if curve_offset < -0.05 and not soft_hold_active:
       output_a_target = min(output_a_target, curve_offset)

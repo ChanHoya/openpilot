@@ -2085,3 +2085,128 @@ def test_long_creep_fixes_flare_step1b_creep_gap_and_traffic_stop():
     v_ego=0.47, pitch=0.037, e2e_accel=-0.18, traffic_light_detect_mode=1, signal_assist_mode=2,
   )
   assert dec_up.a_cap is not None and dec_up.a_cap <= -0.35
+
+
+def test_mid_range_steady_lead_envelope_and_no_lead_ghost_release():
+  from openpilot.selfdrive.controls.lib.stock_comfort_shaper import StockComfortShaper
+  from openpilot.selfdrive.controls.lib.stock_longitudinal_planner import StockLongitudinalPlanner
+  from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import N, T_IDXS
+  LongitudinalPlanSource = log.LongitudinalPlan.LongitudinalPlanSource
+
+  # Fix 1a: 1dd seg 26 shape — steady cruising lead at 121 kph vs 87 kph, d=46m, a_lead=0.0
+  sh_mid1 = StockComfortShaper(dt=0.05)
+  sh_mid1.reset(-2.50)
+  for _ in range(10):
+    r_mid1 = sh_mid1.shape(
+      a_raw=-3.84, v_ego=121.0 / 3.6, pitch=0.0, lead_status=True, lead_radar=True,
+      d_rel=46.0, v_rel=(87.0 - 121.0) / 3.6, v_lead=87.0 / 3.6, a_lead=0.0,
+      t_follow=1.05, stop_dist=6.0,
+    )
+  assert r_mid1.shaped is True
+  assert -2.80 <= r_mid1.a_target <= -2.10
+
+  # Fix 1b: 1e0 seg 35 shape — mid-range cut-in at 88 kph vs 69 kph, d=28.5m, a_lead=-0.13
+  sh_mid2 = StockComfortShaper(dt=0.05)
+  sh_mid2.reset(-2.00)
+  for _ in range(10):
+    r_mid2 = sh_mid2.shape(
+      a_raw=-2.44, v_ego=88.4 / 3.6, pitch=0.0, lead_status=True, lead_radar=True,
+      d_rel=28.5, v_rel=(69.0 - 88.4) / 3.6, v_lead=69.0 / 3.6, a_lead=-0.13,
+      t_follow=1.05, stop_dist=6.0,
+    )
+  assert r_mid2.shaped is True
+  assert r_mid2.a_target > -2.25
+
+  # Fix 1 safety invariants: all MUST bypass immediately with zero shaping
+  safety_cases = [
+    # Hard-braking lead at 35m
+    dict(a_raw=-3.60, v_ego=90.0 / 3.6, pitch=0.0, d_rel=35.0, v_rel=-5.0, v_lead=20.0, a_lead=-2.0),
+    # Stopped/crawling lead at 35m
+    dict(a_raw=-3.50, v_ego=70.0 / 3.6, pitch=0.0, d_rel=35.0, v_rel=-17.4, v_lead=2.0, a_lead=0.0),
+    # Steep downhill
+    dict(a_raw=-3.50, v_ego=90.0 / 3.6, pitch=-0.04, d_rel=40.0, v_rel=-6.0, v_lead=19.0, a_lead=0.0),
+    # Close range (<24m)
+    dict(a_raw=-3.50, v_ego=80.0 / 3.6, pitch=0.0, d_rel=18.0, v_rel=-5.0, v_lead=17.2, a_lead=0.0),
+    # Low TTC (<2.2s)
+    dict(a_raw=-3.50, v_ego=95.0 / 3.6, pitch=0.0, d_rel=25.0, v_rel=-12.0, v_lead=14.4, a_lead=0.0),
+    # FCW active
+    dict(a_raw=-3.50, v_ego=120.0 / 3.6, pitch=0.0, d_rel=46.0, v_rel=-9.0, v_lead=24.3, a_lead=0.0, fcw=True),
+    # should_stop active
+    dict(a_raw=-3.50, v_ego=120.0 / 3.6, pitch=0.0, d_rel=46.0, v_rel=-9.0, v_lead=24.3, a_lead=0.0, should_stop=True),
+  ]
+  for kwargs in safety_cases:
+    sh_s = StockComfortShaper(dt=0.05)
+    sh_s.reset(-1.0)
+    r_s = sh_s.shape(lead_status=True, lead_radar=True, t_follow=1.05, stop_dist=6.0, **kwargs)
+    assert r_s.a_target == pytest.approx(kwargs["a_raw"]), f"Safety bypass failed for {kwargs}"
+    assert r_s.shaped is False, f"Unexpected shaping for {kwargs}"
+
+  # Fix 2b: highway no-lead release ramps at 12.0 m/s^3 (urban stays 4.5 m/s^3, zero-cross <= 0.05)
+  sh_hw = StockComfortShaper(dt=0.05)
+  sh_hw.reset(-4.00)
+  r_hw = sh_hw.shape(a_raw=-1.30, v_ego=92.0 / 3.6, lead_status=False)
+  assert r_hw.a_target == pytest.approx(-4.00 + 12.0 * 0.05, abs=1e-4)
+
+  sh_urb = StockComfortShaper(dt=0.05)
+  sh_urb.reset(-1.80)
+  r_urb = sh_urb.shape(a_raw=0.10, v_ego=8.0, lead_status=False)
+  assert r_urb.a_target == pytest.approx(-1.80 + 4.50 * 0.05, abs=1e-4)
+
+  sh_zc = StockComfortShaper(dt=0.05)
+  sh_zc.reset(-0.20)
+  r_zc = sh_zc.shape(a_raw=1.00, v_ego=90.0 / 3.6, lead_status=False)
+  assert r_zc.a_target <= 0.05 + 1e-6
+
+  # Fix 2a: planner ignores lingering phantom MPC braking (< -0.50) when neither leadOne nor leadTwo exists,
+  # while retaining MPC when a lead exists or MPC >= -0.50
+  class FakeGhostMpc:
+    def __init__(self, v_ego, a_sol):
+      self.source = LongitudinalPlanSource.lead0
+      self.desired_distance = 0.0
+      self.t_follow = 1.05
+      self.stop_distance = 6.0
+      self.crash_cnt = 0
+      self.solve_time = 0.001
+      self.v_solution = np.maximum(0.0, v_ego + a_sol * np.asarray(T_IDXS, dtype=float))
+      self.a_solution = np.full(N + 1, a_sol)
+      self.j_solution = np.zeros(N)
+    def set_weights(self, *a, **kw): pass
+    def set_cur_state(self, *a, **kw): pass
+    def update(self, *a, **kw): pass
+
+  cp = NS(openpilotLongitudinalControl=True, longitudinalActuatorDelay=0.2, vEgoStopping=0.3)
+  params = NS(get_int=lambda _k: 0, get_bool=lambda _k: False)
+  v_hw = 92.0 / 3.6
+
+  def _run_planner(a_mpc, lead0=None, lead1=None, e2e_a=0.10):
+    planner = StockLongitudinalPlanner(cp, init_v=v_hw, init_a=-3.2, mpc=FakeGhostMpc(v_hw, a_mpc), params=params)
+    planner.a_cruise = 0.50  # Realistic highway cruise accel before lead suddenly exits
+    sm = _make_sm(
+      v_ego=v_hw, v_cruise=100.0,
+      lead0=lead0 or NS(status=False),
+      lead1=lead1 or NS(status=False),
+      model_v2=_fake_model_v2(v_x=v_hw, action_accel=e2e_a, should_stop=False),
+    )
+    sm["controlsState"].curvature = 0.0
+    sm["carState"].steeringAngleDeg = 0.0
+    sm["carState"].leftBlinker = False
+    sm["carState"].gasPressed = False
+    sm["carState"].brakePressed = False
+    planner.update(sm)
+    return planner
+
+  p_ghost = _run_planner(a_mpc=-3.20, e2e_a=0.05)
+  assert p_ghost.mpc.source == LongitudinalPlanSource.e2e
+  assert p_ghost.output_a_target_base >= 0.0
+
+  p_lead = _run_planner(
+    a_mpc=-3.20,
+    lead0=NS(status=True, radar=True, dRel=25.0, vLead=20.0, vRel=-5.5, aLeadK=-3.0, aLeadTau=1.5, modelProb=0.9),
+  )
+  assert p_lead.mpc.source == LongitudinalPlanSource.lead0
+  assert p_lead.output_a_target_base == pytest.approx(-3.20, abs=1e-4)
+
+  p_mild = _run_planner(a_mpc=-0.30, e2e_a=0.20)
+  assert p_mild.mpc.source == LongitudinalPlanSource.lead0
+  assert p_mild.output_a_target_base == pytest.approx(-0.30, abs=1e-4)
+

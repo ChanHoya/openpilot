@@ -163,13 +163,24 @@ class StockComfortShaper:
       far_stable_lead and d_safe >= 65.0 and ttc >= 6.5
       and v_lead_safe >= 12.0 and a_lead_worst > -1.0 and v_rel_safe > -9.5
     )
+    mid_stable_lead = bool(
+      lead_status and not fcw and not should_stop
+      and pitch_safe >= -0.025
+      and v_kph >= 55.0 and 24.0 <= d_safe < 72.0
+      and v_lead_safe >= 8.0
+      and ttc >= 2.8 and a_lead_worst > -1.35
+      and -12.5 < v_rel_safe < -1.5
+    )
+    mid_soft_exempt = bool(
+      mid_stable_lead and ttc >= 3.0 and a_lead_worst > -1.35 and v_lead_safe >= 9.0
+    )
     hard_emergency = bool(
-      fcw or should_stop or (a_in < -2.30 and not far_soft_exempt)
+      fcw or should_stop or (a_in < -2.30 and not far_soft_exempt and not mid_soft_exempt)
       or (lead_status and ttc < 2.2)
     )
     close_braking = bool(lead_status and d_gap < 2.5 and (a_in < -0.20 or v_rel_safe < -0.30))
     is_urgent = bool(
-      fcw or should_stop or (a_in < -1.85 and not far_soft_exempt)
+      fcw or should_stop or (a_in < -1.85 and not far_soft_exempt and not mid_soft_exempt)
       or close_braking or (lead_status and ttc < 3.0)
     )
 
@@ -352,6 +363,26 @@ class StockComfortShaper:
         target = target + eff_w * (far_floor - target)
         shaped = True
 
+    # 2d) Mid-range steady-lead kinematic envelope (prevents -3.8..-4.0 MPC DANGER_ZONE panic
+    # brakes on steady-cruising slower leads at 24..72m while preserving all emergency brakes)
+    if mid_stable_lead and target < -1.40:
+      d_mid_avail = max(6.0, d_safe - (0.60 * v_lead_safe * t_follow_safe + stop_dist_safe))
+      a_kin_mid = -(v_rel_safe ** 2) / (2.0 * d_mid_avail)
+      mid_floor = min(a_kin_mid * 1.10 + 0.45 * min(0.0, a_lead_worst) - 0.15, -1.40)
+      mid_floor = min(mid_floor, a_kin * 1.35)
+      w_v = float(np.clip(np.interp(v_kph, [55.0, 66.0], [0.0, 1.0]), 0.0, 1.0))
+      w_d = (
+        float(np.clip(np.interp(d_safe, [24.0, 29.0], [0.0, 1.0]), 0.0, 1.0))
+        * float(np.clip(np.interp(d_safe, [58.0, 72.0], [1.0, 0.0]), 0.0, 1.0))
+      )
+      w_ttc = float(np.clip(np.interp(ttc, [2.8, 3.4], [0.0, 1.0]), 0.0, 1.0))
+      w_lead = float(np.clip(np.interp(-a_lead_worst, [0.85, 1.35], [1.0, 0.0]), 0.0, 1.0))
+      w_vl = float(np.clip(np.interp(v_lead_safe, [8.0, 10.5], [0.0, 1.0]), 0.0, 1.0))
+      eff_w = w_v * w_d * w_ttc * w_lead * w_vl
+      if eff_w > 0.0 and target < mid_floor:
+        target = target + eff_w * (mid_floor - target)
+        shaped = True
+
     # 3) Final-stop comfort flare ("limousine stop", #3c)
     # Disabled during traffic-light stops, steep downhills (pitch < -0.035),
     # close bumper gaps (d < 3.4m), and far lead distances (d > 7.5m).
@@ -415,7 +446,14 @@ class StockComfortShaper:
       if target > prev_before:
         if prev_before < -0.35:
           if not lead_status:
-            release_rate = 4.50
+            if prev_before < -1.50 and target > prev_before + 0.50 and v_kph >= 45.0:
+              hi_rel_w = float(np.clip(np.interp(v_kph, [45.0, 60.0], [0.0, 1.0]), 0.0, 1.0))
+              release_rate = 4.50 + hi_rel_w * (12.0 - 4.50)
+            elif prev_before < -0.50 and target > prev_before + 0.50 and v_kph >= 45.0:
+              hi_rel_w = float(np.clip(np.interp(v_kph, [45.0, 60.0], [0.0, 1.0]), 0.0, 1.0))
+              release_rate = 4.50 + hi_rel_w * (6.50 - 4.50)
+            else:
+              release_rate = 4.50
           elif target > prev_before + 0.50:
             release_rate = 3.20
           else:

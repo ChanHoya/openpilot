@@ -963,4 +963,59 @@ def test_control_precision_tracker_forwarding_and_tab5(tmp_path, mock_raylib, mo
   assert any("제어 정밀도 분석 데이터가 아직 없습니다." in t for _, t in mock_raylib.labels)
 
 
+def test_two_stage_stop_excludes_crawl_and_rebound_keeps_real_stop():
+  def _run(steps):
+    tracker = DriveReportTracker(vehicle_name="GENESIS G80", min_distance_m=10.0, min_duration_s=5.0)
+    t = 0.0
+    dt = 0.2
+    cs0 = NS(gearShifter="drive", vEgo=1.0, aEgo=0.0, steeringPressed=False, gasPressed=False, brakePressed=False)
+    cc0 = NS(enabled=True, latActive=True, longActive=True, actuators=NS(accel=0.0))
+    sd0 = NS(enabled=True)
+    ctrl0 = NS(curvature=0.0, lateralControlState=NS(torqueState=NS(actualLateralAccel=0.0, desiredLateralAccel=0.0, output=0.0, saturated=False)))
+    lp0 = NS(accels=[0.0])
+    lparam0 = NS(angleOffsetDeg=0.0)
+    tracker.update(t, cs0, cc0, sd0, ctrl0, wall_t=1000.0 + t, longitudinal_plan=lp0, radar_state=NS(leadOne=NS(status=False)), live_parameters=lparam0)
+    for _ in range(30):
+      t += dt
+      cs_m = NS(gearShifter="drive", vEgo=6.0, aEgo=0.0, steeringPressed=False, gasPressed=False, brakePressed=False)
+      tracker.update(t, cs_m, cc0, sd0, ctrl0, wall_t=1000.0 + t, longitudinal_plan=lp0, radar_state=NS(leadOne=NS(status=False)), live_parameters=lparam0)
+    for v, a, lead_ok, v_rel, a_lead in steps:
+      t += dt
+      cs = NS(gearShifter="drive", vEgo=v, aEgo=a, steeringPressed=False, gasPressed=False, brakePressed=False)
+      rs = NS(leadOne=NS(status=lead_ok, dRel=8.0, vRel=v_rel, aLeadK=a_lead))
+      tracker.update(t, cs, cc0, sd0, ctrl0, wall_t=1000.0 + t, longitudinal_plan=lp0, radar_state=rs, live_parameters=lparam0)
+    t += dt
+    rep = tracker.update(t, NS(gearShifter="park", vEgo=0.0, aEgo=0.0, steeringPressed=False, gasPressed=False, brakePressed=False), cc0, sd0, ctrl0, wall_t=1000.0 + t)
+    assert rep is not None
+    return rep["control_precision"]["longitudinal"]["two_stage_stop_count"]
+
+  # 1) Moving lead (>1.5 m/s) in traffic crawl must NOT count as two-stage stop
+  assert _run([
+    (3.0, -0.8, True, -0.5, -0.4),   # v_lead = 2.5 m/s
+    (2.6, -0.05, True, -0.4, 0.1),   # v_lead = 2.2 m/s
+    (2.4, -0.7, True, -0.5, -0.6),   # v_lead = 1.9 m/s
+  ]) == 0
+
+  # 2) Accelerating lead (a_lead > 0.25) must reset stop stage
+  assert _run([
+    (2.0, -0.7, True, -1.0, 0.0),    # v_lead = 1.0 m/s
+    (1.8, -0.05, True, -0.8, 0.5),   # a_lead = 0.5 > 0.25 -> reset
+    (1.6, -0.7, True, -0.8, 0.0),
+  ]) == 0
+
+  # 3) Ego speed rebound (> min_v + 0.35) must reset stop stage
+  assert _run([
+    (2.0, -0.7, True, -1.8, 0.0),    # min_v = 2.0
+    (2.4, -0.05, True, -2.0, 0.0),   # rebound +0.40 > 0.35 -> reset
+    (1.9, -0.7, True, -1.7, 0.0),
+  ]) == 0
+
+  # 4) Monotonic stop behind stopped lead (v_lead=0, a_lead=0) MUST still count
+  assert _run([
+    (2.2, -0.7, True, -2.2, 0.0),
+    (1.8, -0.05, True, -1.8, 0.0),
+    (1.4, -0.75, True, -1.4, 0.0),
+    (0.0, 0.0, True, 0.0, 0.0),
+  ]) == 1
+
 

@@ -238,6 +238,7 @@ class DriveReportTracker:
     self._cp_act_err_sq = 0.0
     self._cp_act_err_w = 0.0
     self._cp_stop_stage = 0  # 0=idle, 1=decel_seen, 2=released_seen
+    self._cp_stop_min_v = float("inf")
     self._cp_stop_cooldown_until = -1e9
     self._cp_two_stage_stop_count = 0
     self._cp_dep_t0: float | None = None
@@ -829,31 +830,7 @@ class DriveReportTracker:
           self._cp_act_err_sq += (err_out * err_out) * dt
           self._cp_act_err_w += dt
 
-    if not long_auto or v_ego >= 5.0 or v_ego < 0.15:
-      self._cp_stop_stage = 0
-    elif 0.30 <= v_ego <= 4.5:
-      if self._cp_stop_stage == 0 and a_ego <= -0.55:
-        self._cp_stop_stage = 1
-      elif self._cp_stop_stage == 1 and a_ego >= -0.15 and v_ego > 0.35:
-        self._cp_stop_stage = 2
-      elif self._cp_stop_stage == 2 and a_ego <= -0.55 and mono_t >= self._cp_stop_cooldown_until:
-        self._cp_two_stage_stop_count += 1
-        self._cp_stop_stage = 0
-        self._cp_stop_cooldown_until = mono_t + 5.0
-
-    if self._cp_dep_t0 is None:
-      if long_auto and v_ego < 0.25 and a_target is not None and a_target >= 0.30:
-        self._cp_dep_t0 = mono_t
-    else:
-      elapsed = mono_t - self._cp_dep_t0
-      if not long_auto or (a_target is not None and a_target < 0.10) or elapsed > 4.0:
-        self._cp_dep_t0 = None
-      elif a_ego >= 0.20 or v_ego >= 0.45:
-        self._cp_dep_delay_sum += elapsed
-        self._cp_dep_count += 1
-        self._cp_dep_t0 = None
-
-    # 2. Lead following responsiveness
+    # 2. Lead following responsiveness (parsed before stop-stage check)
     lead = getattr(radar_state, "leadOne", None) if radar_state is not None else None
     valid_lead = False
     d_rel = 0.0
@@ -868,6 +845,43 @@ class DriveReportTracker:
           valid_lead = True
       except (TypeError, ValueError):
         valid_lead = False
+
+    v_lead = (v_ego + v_rel) if (valid_lead and math.isfinite(v_rel)) else 0.0
+    lead_moving_or_accel = bool(
+      valid_lead and (v_lead > 1.5 or (math.isfinite(a_lead_k) and a_lead_k > 0.25))
+    )
+    if not long_auto or v_ego >= 5.0 or v_ego < 0.15 or lead_moving_or_accel:
+      self._cp_stop_stage = 0
+      self._cp_stop_min_v = float("inf")
+    elif 0.30 <= v_ego <= 4.5:
+      if self._cp_stop_stage in (1, 2):
+        if v_ego > self._cp_stop_min_v + 0.35:
+          self._cp_stop_stage = 0
+          self._cp_stop_min_v = float("inf")
+        else:
+          self._cp_stop_min_v = min(self._cp_stop_min_v, v_ego)
+      if self._cp_stop_stage == 0 and a_ego <= -0.55:
+        self._cp_stop_stage = 1
+        self._cp_stop_min_v = v_ego
+      elif self._cp_stop_stage == 1 and a_ego >= -0.15 and v_ego > 0.35:
+        self._cp_stop_stage = 2
+      elif self._cp_stop_stage == 2 and a_ego <= -0.55 and mono_t >= self._cp_stop_cooldown_until:
+        self._cp_two_stage_stop_count += 1
+        self._cp_stop_stage = 0
+        self._cp_stop_min_v = float("inf")
+        self._cp_stop_cooldown_until = mono_t + 5.0
+
+    if self._cp_dep_t0 is None:
+      if long_auto and v_ego < 0.25 and a_target is not None and a_target >= 0.30:
+        self._cp_dep_t0 = mono_t
+    else:
+      elapsed = mono_t - self._cp_dep_t0
+      if not long_auto or (a_target is not None and a_target < 0.10) or elapsed > 4.0:
+        self._cp_dep_t0 = None
+      elif a_ego >= 0.20 or v_ego >= 0.45:
+        self._cp_dep_delay_sum += elapsed
+        self._cp_dep_count += 1
+        self._cp_dep_t0 = None
 
     if valid_lead and is_moving:
       self._cp_lead_follow_s += dt
